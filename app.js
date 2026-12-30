@@ -156,7 +156,8 @@ function textoNuvem() {
   return e.ultimo ? `Tudo no Google Drive. Última vez: ${horaDe(Math.floor(e.ultimo / 6e4), hojeIso())}.` : 'Ligado ao Google Drive.';
 }
 const linhaNuvem = classe => h('p', { class: classe + ' nuvem' }, textoNuvem());
-function mostrarNuvem() {
+function mostrarNuvem(evento) {
+  if (evento === 'pagina' && mudouAberta()) return desenhar(); // veio do Drive uma versão mais nova da página que está na tela
   document.querySelectorAll('.nuvem').forEach(p => { p.textContent = textoNuvem(); });
   document.querySelectorAll('[data-foto]').forEach(s => { s.textContent = estadoFoto(F.todas().find(f => f.id === s.dataset.foto)); });
 }
@@ -194,7 +195,10 @@ function folhaDrive() {
 }
 
 // ---------- fotos dos CMR ----------
-const estadoFoto = f => f?.enviada ? 'Enviada' : 'Só no celular';
+/** A ponte confirmou que ela está no Drive. Entregue a outro aplicativo não chega: não se sabe se ficou guardada. */
+const confirmada = f => N.ligado() ? N.noDrive(f) : !!f.noDrive;
+const segura = f => confirmada(f) || (!N.ligado() && f.enviada);
+const estadoFoto = f => !f ? '' : confirmada(f) ? 'No Drive' : N.ligado() ? 'Falta subir' : f.enviada ? 'Enviada' : 'Só no celular';
 let enderecos = []; // endereços temporários das imagens na tela
 const imagem = f => { const u = URL.createObjectURL(f.arquivo); enderecos.push(u); return u; };
 const nomeFoto = f => F.nome(f, D.ler(f.pagina)?.cmrs);
@@ -231,14 +235,14 @@ function tirarFoto(id, dia, cmr, camera) {
       desenhar();
       if (N.ligado()) { N.sincronizar(); avisar('Foto guardada. Sobe sozinha para o Google Drive.'); }
       else avisar('Foto guardada neste celular.', () => enviarFotos([nova]), 'Enviar para o Drive');
-    } catch (e) { console.error(e); avisar(e.name === 'QuotaExceededError' ? 'Não há espaço no celular para guardar a foto.' : e.message || 'Não consegui guardar a foto.', () => {}, 'Entendi', true); }
+    } catch (e) { console.error(e); desenhar(); avisar(e.name === 'QuotaExceededError' ? 'Não há espaço no celular para guardar a foto.' : e.message || 'Não consegui guardar a foto.', () => {}, 'Entendi', true); }
   } });
   if (camera) arq.setAttribute('capture', 'environment');
   document.body.append(arq); arq.click();
 }
 /** O Android só aceita 10 arquivos de cada vez. */
 async function enviarFotos(fotos) {
-  if (N.ligado() && fotos.some(f => !f.enviada)) { avisar('Subindo para o Google Drive…', null, null, true); return await N.sincronizar() ? avisar('Tudo no Google Drive.') : avisar(motivoNuvem(N.estado().erro), () => {}, 'Entendi', true); }
+  if (N.ligado() && fotos.some(f => !N.noDrive(f))) { avisar('Subindo para o Google Drive…', null, null, true); return await N.sincronizar() ? avisar('Tudo no Google Drive.') : avisar(motivoNuvem(N.estado().erro), () => {}, 'Entendi', true); }
   const lote = fotos.slice(0, 10), arqs = lote.map(f => new File([f.arquivo], nomeFoto(f), { type: 'image/jpeg' })), entregues = [], baixadas = [];
   try {
     if (celular && navigator.canShare?.({ files: arqs })) { await navigator.share({ files: arqs }); entregues.push(...lote); }
@@ -255,18 +259,19 @@ async function anotarEnvio(entregues, baixadas) {
   try { if (entregues.length) await F.marcarEnviadas(entregues); }
   catch (e) { console.error(e); return avisar('As fotos foram entregues, mas o celular não deixou anotar. Vão continuar como por enviar.', () => {}, 'Entendi', true); }
   desenhar();
-  const falta = F.todas().filter(f => !f.enviada).length, n = entregues.length, b = baixadas.length;
+  const falta = F.todas().filter(f => !segura(f)).length, n = entregues.length, b = baixadas.length;
+  if (b && N.ligado()) return avisar(`${b === 1 ? 'A foto ficou' : `${b} fotos ficaram`} em Downloads, neste aparelho.`);
   if (b) return avisar(`${b === 1 ? 'A foto ficou' : `${b} fotos ficaram`} em Downloads, neste aparelho. Ponha no Drive e depois confirme aqui.`, () => anotarEnvio(baixadas, []), b === 1 ? 'Já está no Drive' : 'Já estão no Drive', true);
   if (n) avisar(`${n === 1 ? 'Foto entregue' : `${n} fotos entregues`} ao aplicativo que você escolheu.${falta ? ` Falta${falta === 1 ? '' : 'm'} ${falta}.` : ''}`);
 }
 function verFoto(f) {
   const d = h('dialog', { class: 'foto', onclose: () => d.remove() },
-    h('img', { src: imagem(f), alt: 'Foto do CMR' }), h('p', { class: 'dica' }, `Guardada em ${quandoFoto(f)}. ${f.enviada ? 'Já enviada.' : 'Só neste celular.'}`),
-    h('div', { class: 'acoes' }, h('button', { type: 'button', class: 'botao cheio largo', onclick: () => { d.close(); enviarFotos([f]); } }, N.ligado() && f.enviada ? 'Compartilhar a foto' : 'Enviar para o Drive'),
+    h('img', { src: imagem(f), alt: 'Foto do CMR' }), h('p', { class: 'dica' }, `Guardada em ${quandoFoto(f)}. ${confirmada(f) ? 'Está no Google Drive.' : f.enviada ? 'Você já a enviou por outro aplicativo.' : N.ligado() ? 'Ainda falta subir para o Drive.' : 'Só neste celular.'}`),
+    h('div', { class: 'acoes' }, h('button', { type: 'button', class: 'botao cheio largo', onclick: () => { d.close(); enviarFotos([f]); } }, segura(f) ? 'Compartilhar a foto' : 'Enviar para o Drive'),
       h('button', { type: 'button', class: 'botao largo', onclick: () => d.close() }, 'Fechar'),
       h('button', { type: 'button', class: 'botao perigo largo', onclick: async () => {
         d.close();
-        if (!f.enviada && !await perguntar('Apagar esta foto?', 'Ela ainda não foi enviada: só existe neste celular.', 'Apagar')) return;
+        if (!confirmada(f) && !await perguntar('Apagar esta foto?', f.enviada ? 'Você a enviou por outro aplicativo, mas não dá para saber se ficou guardada lá. Confira antes de apagar.' : 'Ela ainda não foi enviada: só existe neste celular.', 'Apagar')) return;
         try { F.apagar([f]); } catch (e) { console.error(e); return avisar('Não consegui apagar a foto.'); }
         desenhar(); avisar('Foto apagada.', desfazendo(() => F.repor([f])), 'Desfazer');
       } }, 'Apagar foto')));
@@ -356,6 +361,8 @@ const AVISO_POSSO = {
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei zero.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
   conducao: a => `Falta a condução de ${a.datas.map(curta).join(', ')}: o limite da semana pode ser menor.`,
+  repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
+  fim: a => `Falta a hora do fim da jornada de ${curta(a.data)}: sem ela, não sei se teve 9 h de repouso. Se não teve, pode conduzir menos do que mostro.`,
 };
 const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
@@ -364,7 +371,7 @@ const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHou
 function folhaVivo(dia) {
   const agora = R.agoraAbs(), feito = R.trabalhoAoVivo(dia, agora), f = R.fmtDuracao, p = feito != null && possoAgora(dia);
   if (!p) return [];
-  const j = R.jornada(dia), pausa = R.pausaAberta(dia), base = hojeIso(), l = R.limiteDoTrabalho(p), fim = agora + l.resta;
+  const j = R.jornada(R.paraContas(dia)), pausa = R.pausaAberta(dia), base = hojeIso(), l = R.limiteDoTrabalho(p), fim = agora + l.resta;
   const linha = (a, b) => h('div', { class: 'contador' }, h('span', {}, a), h('b', {}, b));
   const estado = pausa != null ? `Em pausa desde as ${horaDe(pausa, base)}. ` : '';
   const sai = [h('p', { class: 'rotulo' }, 'Ainda posso trabalhar')];
@@ -374,9 +381,17 @@ function folhaVivo(dia) {
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`
       : `${estado}${pausa != null ? 'Se voltar agora, termine' : 'Termine'} até às ${horaDe(fim, base)}${noCelular(fim)}. Quem manda: ${MOTIVO[l.tipo](l)}.`));
   sai.push(linha('Trabalho contado até agora', f(feito)), linha('Pausas marcadas', f(R.pausasEntre(dia, j.inicio, agora))));
-  if (dia.acerto > j.inicio && dia.conducao && dia.martelos) sai.push(linha(`Acertado às ${R.instante(dia.acerto).hora}: condução e martelos`, `${dia.conducao} + ${dia.martelos}`));
-  sai.push(h('p', { class: 'dica' }, 'Não ouço o tacógrafo: conto tudo como trabalho, menos as pausas que você marcar aqui. Disponibilidade conta como pausa. Esqueceu alguma? Escreva em baixo a condução e os martelos que o tacógrafo mostra, os dois, e a conta acerta-se.'));
+  if (dia.acerto?.em >= j.inicio) sai.push(linha(`Acertado às ${R.instante(dia.acerto.em).hora}: condução + martelos`, f(dia.acerto.total)));
+  sai.push(h('p', { class: 'dica' }, 'Não ouço o tacógrafo: conto tudo como trabalho, menos as pausas que você marcar aqui. Disponibilidade conta como pausa. Esqueceu alguma? Escreva mais abaixo a condução e os martelos que o tacógrafo mostra, os dois, e a conta se acerta.'));
   return [h('div', { class: 'pilha' }, sai)];
+}
+/** Os totais escritos e a contagem não dizem o mesmo: só ele sabe se são os do tacógrafo. */
+function pedirConfirmacao(dia, confirmar) {
+  const n = R.contado(dia), botao = R.porConfirmar(dia, R.agoraAbs());
+  if (n == null && !botao) return [];
+  return [h('p', { class: 'recado ambar' }, n == null ? 'A contagem ainda não usa estes dois totais. Se são os que o tacógrafo mostra agora, confirme.'
+    : `Contei ${R.fmtDuracao(n)} de trabalho nesta jornada, já sem as pausas que você marcou. ${botao ? 'Nas contas vale isso, até você confirmar os dois totais escritos acima.' : 'Nas contas vale isso, até você escrever acima a condução e os martelos que o tacógrafo mostra, os dois.'}`),
+    ...(botao ? [h('button', { type: 'button', class: 'botao largo', onclick: confirmar }, 'Os dois estão certos')] : [])];
 }
 function folhaPosso(dia) {
   const p = possoAgora(dia), f = R.fmtDuracao;
@@ -389,7 +404,7 @@ function folhaPosso(dia) {
     h('div', { class: 'pilha mais' },
       h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${espera}`), avisos,
       p.limites.slice(1, 4).map(l => h('div', { class: 'contador' }, h('span', {}, maiuscula(MOTIVO[l.tipo](l))), h('b', {}, f(Math.max(0, l.resta))))),
-      h('p', { class: 'dica' }, 'Conta com a condução e os martelos lançados em baixo: atualize nas paradas. A pausa de 45 min a cada 4:30 não entra aqui.'))];
+      h('p', { class: 'dica' }, 'Conta com a condução e os martelos lançados mais abaixo: atualize nas paradas. A pausa de 45 min a cada 4:30 não entra aqui.'))];
 }
 
 /** Desfaz só o que a operação mudou: o que foi escrito depois, e as fotos, ficam. "base" = como a página estaria sem ela. */
@@ -457,7 +472,11 @@ function trazerDoCartao() {
 const botaoCartao = classe => h('button', { type: 'button', class: classe, onclick: trazerDoCartao }, 'Trazer do cartão');
 
 // ---------- tela: dia ----------
-let aberto = null; // página que está na tela, para notar mudanças feitas noutra janela
+let aberto = null; // página que está na tela, para notar mudanças feitas em outra janela
+const mudouAberta = () => !!aberto && (D.ler(R.idDe(aberto))?.alterado ?? 0) !== (aberto.alterado ?? 0);
+/** Lê outra vez o que está guardado: outra janela pode ter mexido. Uma página antiga na tela apagaria o que é mais novo. */
+function reler() { D.carregar(); if (mudouAberta()) desenhar(); }
+let digitado = {}; // quando cada total foi escrito, na página aberta: { id, conducao, martelos, antes, posto }
 function telaDia(id) {
   const { data, parte } = R.lerId(id);
   const dia = D.ler(id) ? structuredClone(D.ler(id)) : R.paginaNova(id, D.todos());
@@ -476,14 +495,36 @@ function telaDia(id) {
   // Guarda logo; as contas esperam a pessoa parar de digitar, para nada se mexer debaixo do dedo.
   let espera;
   const guardar = jaa => {
-    try { D.gravar(dia); } catch (e) { console.error(e); avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
+    try { if (D.gravar(dia)) { clearTimeout(espera); desenhar(); return avisar('Esta página também tinha sido mexida em outra janela. Juntei as duas.'); } } catch (e) { console.error(e); avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
     clearTimeout(espera);
     if (jaa) refazer(); else espera = setTimeout(refazer, 250);
   };
 
   // contagem ao vivo
   const vivo = h('section', { class: 'folha', hidden: true }), vivoContas = h('div');
-  const totais = (campo, v) => { const agora = R.agoraAbs(); if (dia[campo] !== v && R.trabalhoAoVivo(dia, agora) != null) dia.acerto = agora; mudar(campo, v); };
+  const mesmo = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const porAcerto = a => { if (a) dia.acerto = a; else delete dia.acerto; };
+  const totais = (campo, v) => {
+    if (dia[campo] === v) return;
+    const agora = R.agoraAbs();
+    if (digitado.id !== id) digitado = { id };
+    // cada tecla faz um total: enquanto escreve, o acerto que veio de meio número não fica
+    if (digitado.posto && agora - digitado.posto.em <= 15 && mesmo(dia.acerto, digitado.posto)) porAcerto(digitado.antes);
+    dia[campo] = v; digitado[campo] = agora; digitado.posto = null;
+    const a = (dia.vivo || R.trabalhoAoVivo(dia, agora) != null) && R.acertoDosDois(dia, digitado);
+    if (a) { digitado.antes = dia.acerto; digitado.posto = a; porAcerto(a); }
+    guardar();
+  };
+  const confirmarTotais = () => {
+    const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
+    dia.acerto = a; guardar(true);
+    avisar(`Certo: ${R.fmtDuracao(a.total)} de trabalho.`, () => {
+      const d = structuredClone(D.ler(id));
+      if (!d || !mesmo(d.acerto, a)) return;
+      if (antes) d.acerto = antes; else delete d.acerto;
+      D.gravar(d); desenhar();
+    }, 'Desfazer');
+  };
   const botaoPausa = h('button', { type: 'button', class: 'botao cheio largo mais', onclick: () => {
     const agora = R.agoraAbs(), antes = dia.pausas, l = structuredClone(antes ?? []), desde = R.pausaAberta(dia);
     if (desde == null) l.push([agora, null]); else if (agora > desde) l.at(-1)[1] = agora; else l.pop();
@@ -509,10 +550,10 @@ function telaDia(id) {
   const trilho = h('div', { class: 'trilho', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
   const limites = h('div', { class: 'limites' }), recJornada = h('div', { class: 'pilha mais', 'aria-live': 'polite' });
   contas.push(() => {
-    const j = R.jornada(dia), agora = R.agoraAbs();
+    const j = R.jornadaSeguida(D.todos(), dia), agora = R.agoraAbs();
     const partes = [j.lim.a11, j.lim.a9 - j.lim.a11, j.lim.janela - j.lim.a9];
-    const aberta = j.inicio != null && j.fim == null && agora >= j.inicio && agora < j.fimJanela;
-    let feito = j.amplitude ?? (aberta ? agora - j.inicio : 0);
+    const aberta = j.inicio != null && j.fim == null && agora >= j.inicio && agora < j.inicio + j.lim.janela;
+    let feito = j.amplitude ?? (aberta ? agora - (j.desde ?? j.inicio) : 0);
     trilho.classList.toggle('vazio', j.inicio == null);
     [...trilho.children].forEach((i, k) => { i.style.flex = `${partes[k]} 0 0`; i.style.setProperty('--cheio', Math.max(0, Math.min(1, feito / partes[k]))); feito -= partes[k]; });
     const quando = abs => { if (abs == null) return ['--:--', '']; const q = R.instante(abs); return [q.hora, q.data === data ? '' : ` de ${q.data.slice(8)}/${q.data.slice(5, 7)}`]; };
@@ -524,6 +565,7 @@ function telaDia(id) {
     if (j.fim != null) limites.firstChild.children[1].textContent = R.fmtDuracao(j.amplitude);
     const rec = [];
     const r = (cls, t) => rec.push(h('p', { class: 'recado ' + cls }, t));
+    if (j.desde != null) r('ambar', `Entre a jornada de ${curta(j.anterior.data)} e esta parou ${j.anterior.fim ? '' : 'no máximo '}${R.fmtDuracao(Math.max(0, j.parou))}. Com menos de 9 h não é repouso diário: a condução do dia e a amplitude contam desde as ${horaDe(j.desde, data)}.`);
     for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
@@ -536,7 +578,7 @@ function telaDia(id) {
     if (fuso) rec.push(h('p', { class: 'dica' }, fuso));
     segunda.hidden = parte === 2 || !!D.ler(data + '_2') || j.fim == null || R.instante(j.fim).data !== data;
     const ontem = vizinhos(id).antes;
-    if (ontem && j.inicio != null) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
+    if (ontem && j.inicio != null && j.desde == null) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
     recJornada.replaceChildren(...rec);
     recJornada.hidden = !rec.length;
   });
@@ -584,16 +626,16 @@ function telaDia(id) {
 
   // condução
   const painel = h('div', { class: 'pilha mais' });
-  contas.push(() => painel.replaceChildren(...painelNoite(dia, data), ...painelConducao(dia, data)));
+  contas.push(() => painel.replaceChildren(...pedirConfirmacao(dia, confirmarTotais), ...painelNoite(dia, data), ...painelConducao(dia, data)));
 
   // repouso
   const horasSemanal = h('div', { class: 'mais', hidden: !R.ehSemanal(dia.repouso) }, campoHora('Horas de repouso semanal', dia.semanalHoras, v => mudar('semanalHoras', v), { tipo: 'duracao' }));
   const recRep = h('p', { class: 'recado ambar mais', hidden: true });
   contas.push(() => {
-    const hs = R.lerDuracao(dia.semanalHoras);
+    const hs = R.lerDuracao(dia.semanalHoras), j = R.jornadaSeguida(D.todos(), dia);
     const t = dia.repouso === 's45' && hs != null && hs < R.LIMITES.semanalRegular ? 'Menos de 45 h é repouso semanal reduzido.'
       : dia.repouso === 's24' && hs != null && hs < R.LIMITES.semanalReduzido ? 'Menos de 24 h não chega a ser repouso semanal.'
-      : dia.repouso === 'd11' && R.jornada(dia).estado === 'reduzido' ? `A amplitude passou das ${R.jornada(dia).lim.a11 / 60} h: marque “9 h, reduzido”, para o contador ficar certo.` : '';
+      : dia.repouso === 'd11' && j.estado === 'reduzido' ? `A amplitude passou das ${j.lim.a11 / 60} h: marque “9 h, reduzido”, para o contador ficar certo.` : '';
     recRep.textContent = t; recRep.hidden = !t;
   });
   const opRep = [['d11', '11 h'], ['d39', '3 + 9 h'], ['d9', '9 h, reduzido'], ['s45', 'Semanal 45 h'], ['s24', 'Semanal reduzido']];
@@ -629,8 +671,8 @@ function telaDia(id) {
 }
 async function apagarDia(id) {
   await F.pronto();
-  const copia = D.ler(id), fotos = F.daPagina(id), sos = fotos.filter(f => !f.enviada).length;
-  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular${fotos.length ? `, com ${fotos.length === 1 ? 'a foto' : `as ${fotos.length} fotos`} do CMR` : ''}.${sos ? ` ${sos === 1 ? 'Uma foto ainda não foi enviada' : `${sos} fotos ainda não foram enviadas`}: só ${sos === 1 ? 'existe' : 'existem'} neste celular.` : ''}`, 'Apagar')) return;
+  const copia = D.ler(id), fotos = F.daPagina(id), sos = fotos.filter(f => !confirmada(f)).length;
+  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular${fotos.length ? `, com ${fotos.length === 1 ? 'a foto' : `as ${fotos.length} fotos`} do CMR` : ''}.${sos ? ` ${sos === 1 ? 'Uma foto não está confirmada no Google Drive: pode só existir' : `${sos} fotos não estão confirmadas no Google Drive: podem só existir`} neste celular.` : ''}`, 'Apagar')) return;
   try { if (fotos.length) F.apagar(fotos); } catch (e) { console.error(e); return avisar('Não consegui apagar as fotos. A página ficou como estava.'); }
   D.apagar(id); desenhar();
   avisar('Página apagada.', desfazendo(() => { if (fotos.length) F.repor(fotos); D.gravar(copia); }), 'Desfazer');
@@ -638,11 +680,12 @@ async function apagarDia(id) {
 
 function painelConducao(dia, ate, semPrimeiro = false) {
   const p = D.cfg().partida, s = R.saldos(D.todos(), p, ate), sai = [];
-  const c = dia && R.conducaoDe(dia), x = dia && R.divergencias(dia);
+  const junto = dia ? R.periodo(D.todos(), dia) : [], c = dia && junto.reduce((n, d) => n + (R.conducaoDe(d) ?? 0), 0), x = dia && R.divergencias(dia);
+  const doDia = junto.length > 1 ? ', somando a jornada anterior, porque não houve 9 h de repouso entre as duas' : '';
   if (x?.em.includes('trabalho')) sai.push(h('p', { class: 'recado ambar' }, `O cartão mostra ${x.conducao} de condução e ${x.martelos} de martelos nesta jornada, mais do que está escrito aqui. Nas contas vale o cartão.`));
-  if (x?.em.includes('horas')) sai.push(h('p', { class: 'recado ambar' }, `No cartão, esta jornada começou às ${x.inicio}${x.fim ? ` e acabou às ${x.fim}` : ''}. Confira as horas escritas em cima.`));
-  if (dia && c > R.LIMITES.diariaMax) sai.push(h('p', { class: 'recado mal' }, 'Passou das 10 h de condução num dia. Confira no tacógrafo.'));
-  else if (dia && c > R.LIMITES.diaria) sai.push(h('p', { class: 'recado ambar' }, 'Conta como 10 h de condução.'));
+  if (x?.em.includes('horas')) sai.push(h('p', { class: 'recado ambar' }, `No cartão, esta jornada começou às ${x.inicio}${x.fim ? ` e acabou às ${x.fim}` : ''}. Confira as horas escritas mais acima.`));
+  if (dia && c > R.LIMITES.diariaMax) sai.push(h('p', { class: 'recado mal' }, `Passou das 10 h de condução num dia${doDia}. Confira no tacógrafo.`));
+  else if (dia && c > R.LIMITES.diaria) sai.push(h('p', { class: 'recado ambar' }, `Conta como dia de 10 h de condução${doDia}.`));
   if (s.semana == null) {
     sai.push(h('div', { class: 'recado' }, p.data && ate < p.data ? `Este dia é anterior ao ponto de partida (${dataCurta(p.data)}). As horas dele já estão somadas lá.` : 'Para mostrar quantas horas ainda tem, preciso saber o que você já conduziu nesta semana e na anterior.',
       p.data && ate < p.data ? null : h('button', { type: 'button', class: 'botao cheio largo', onclick: () => ir('ajustes') }, 'Preencher o ponto de partida')));
@@ -725,12 +768,12 @@ function telaAjustes() {
   const recP = h('p', { class: 'recado', 'aria-live': 'polite' });
   const estado = () => {
     const q = D.cfg().partida, falta = [q.semana === '' && 'a condução desta semana', q.anterior === '' && 'a condução da semana anterior', q.dez == null && 'os dias de 10 h', q.reduzidos == null && 'os repousos reduzidos'].filter(Boolean);
-    recP.textContent = falta.length ? `Falta: ${falta.join(', ')}. Se for zero, ponha 0.` : `Pronto. As páginas a partir de ${dataCurta(q.data)} somam em cima disto.`;
+    recP.textContent = falta.length ? `Falta: ${falta.join(', ')}. Se for zero, ponha 0.` : `Pronto. As páginas a partir de ${dataCurta(q.data)} somam a isto.`;
     recP.className = 'recado' + (falta.length ? ' ambar' : '');
   };
   const idD = 'c' + ++seq;
   const inpData = h('input', { id: idD, type: 'date', class: 'txt', value: p.data, onchange: () => { if (R.dataValida(inpData.value)) mudarP('data', inpData.value); } });
-  const dc = diasSemCopia(), porEnviar = F.todas().filter(f => !f.enviada);
+  const dc = diasSemCopia(), porEnviar = F.todas().filter(f => !segura(f));
   const arq = h('input', { type: 'file', accept: '.txt,.json,text/plain,application/json', hidden: true, onchange: async () => {
     const f = arq.files[0]; arq.value = '';
     if (!f) return;
@@ -794,7 +837,7 @@ function aplicarTema() {
 }
 
 D.carregar();
-N.iniciar({ aoAvisar: mostrarNuvem, pdf: d => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome) });
+N.iniciar({ aoAvisar: mostrarNuvem, reler, pdf: d => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome) });
 aplicarTema();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
 addEventListener('hashchange', () => desenhar(true));
@@ -807,10 +850,11 @@ addEventListener('focusout', () => { clearTimeout(voltaAbas); voltaAbas = setTim
 let visto = hojeIso();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  const antes = aberto?.alterado ?? 0, id = aberto && R.idDe(aberto);
-  D.carregar();
-  if (visto !== hojeIso() || (id && (D.ler(id)?.alterado ?? 0) !== antes)) { visto = hojeIso(); desenhar(); } else relogio?.();
+  reler();
+  if (visto !== hojeIso()) { visto = hojeIso(); desenhar(); } else relogio?.();
 });
+// outra janela acabou de gravar
+addEventListener('storage', e => { if (!e.key || (e.key.startsWith('diario-bordo:') && e.key !== 'diario-bordo:nuvem')) reler(); });
 setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
 desenhar();
 F.abrir().then(ligarFotosAntigas).then(() => { if (F.todas().length) desenhar(); }).catch(e => console.error('Sem fotos:', e));

@@ -1,5 +1,5 @@
 // Guarda tudo neste celular (localStorage). O envio para o Drive é à parte, em nuvem.js. Uma chave por página: uma estragada não leva as outras.
-import { dataValida, paginaNova, lerDuracao, idDe } from './regras.js';
+import { dataValida, paginaNova, lerDuracao, idDe, trabalhoAoVivo, agoraAbs } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
@@ -33,10 +33,11 @@ export function limparDia(bruto) {
   if (bruto.provado && typeof bruto.provado === 'object') d.provado = Object.fromEntries(['inicio', 'fim', 'conducao', 'martelos'].filter(k => texto(bruto.provado[k])).map(k => [k, texto(bruto.provado[k])]));
   // contagem ao vivo: só a última pausa pode estar aberta
   if (Array.isArray(bruto.pausas)) {
-    const n = Number.isFinite, l = bruto.pausas.slice(-60).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] > x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
+    const n = Number.isFinite, l = bruto.pausas.slice(-300).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] > x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
     if (l.length) d.pausas = l;
   }
-  if (Number.isFinite(bruto.acerto)) d.acerto = bruto.acerto;
+  if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) d.acerto = { em: bruto.acerto.em, total: bruto.acerto.total };
+  if (bruto.vivo === true) d.vivo = true;
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;
 }
@@ -63,15 +64,18 @@ export function apagadas() {
 }
 export function esquecerApagada(id, alterado) { if (!(lerChave(chaveFora(id))?.alterado > alterado)) localStorage.removeItem(chaveFora(id)); }
 
-function lerChave(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
+function lerTexto(t) { try { return JSON.parse(t); } catch { return null; } }
+const lerChave = k => lerTexto(localStorage.getItem(k));
+// O que esta janela leu ou gravou por último em cada página: se o que está guardado é outra coisa, foi outra janela que mexeu.
+const visto = new Map();
 
 export function carregar() {
-  dias = new Map();
+  dias = new Map(); visto.clear();
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
     if (!k.startsWith(PRE + 'dia:')) continue;
-    const d = limparDia(lerChave(k));
-    if (d) dias.set(idDe(d), d);
+    const t = localStorage.getItem(k), d = limparDia(lerTexto(t));
+    if (d) { dias.set(idDe(d), d); visto.set(idDe(d), t); }
   }
   cartaoMem = prepararCartao(lerChave(PRE + 'cartao'));
   cfgMem = limparCfg(lerChave(PRE + 'cfg') ?? CFG);
@@ -80,24 +84,93 @@ export const todos = () => [...dias.values()];
 export const ler = id => dias.get(id) ?? null;
 export const cfg = () => cfgMem;
 
-/** Lança erro se o telemóvel recusar; quem chama mostra o aviso. "mesmaData" = mudança interna, que não conta como mexida. */
+const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const vazio = c => !c.numero.trim() && !c.reservas.trim();
+/**
+ * Junta a "minha" (muda-a) o que só a "outra" tem. "antes" = a versão de onde as duas saíram, ou null se não se sabe.
+ * Campo mudado só na outra: vale o dela. Mudado nas duas: fica o meu; dos CMR e das notas, que são prova, ficam os dois.
+ */
+export function juntarVersoes(minha, antes, outra) {
+  let mexeu = false;
+  for (const k of new Set([...Object.keys(minha), ...Object.keys(outra)])) {
+    if (k === 'alterado' || k === 'data' || k === 'parte' || igual(minha[k], outra[k]) || (antes && igual(outra[k], antes[k]))) continue;
+    if (antes && igual(minha[k], antes[k])) { if (outra[k] === undefined) delete minha[k]; else minha[k] = structuredClone(outra[k]); mexeu = true; }
+    else if (!antes && outra[k] !== undefined && (minha[k] === undefined || minha[k] === '')) { minha[k] = structuredClone(outra[k]); mexeu = true; } // vazio de um lado: vale o escrito
+    else if (k === 'cmrs') mexeu = juntarCmrs(minha, antes, outra) || mexeu;
+    else if (k === 'notas' && outra.notas.trim() && !minha.notas.includes(outra.notas)) { minha.notas = outra.notas.includes(minha.notas) ? outra.notas : `${minha.notas}\n${outra.notas}`; mexeu = true; }
+  }
+  return mexeu;
+}
+function juntarCmrs(minha, antes, outra) {
+  let mexeu = false;
+  const doAntes = c => antes?.cmrs.some(x => igual(x, c));
+  outra.cmrs.forEach((c, i) => {
+    if ((vazio(c) && !c.id) || doAntes(c) || minha.cmrs.some(x => igual(x, c))) return;
+    const livre = x => x && ((vazio(x) && !x.id) || doAntes(x));
+    const m = minha.cmrs.find(x => (c.id && x.id === c.id) || (c.numero.trim() && x.numero === c.numero)) ?? (livre(minha.cmrs[i]) ? minha.cmrs[i] : null);
+    if (m && livre(m)) Object.assign(m, c);
+    else if (m && m.numero === c.numero) { m.id ??= c.id; if (!m.id) delete m.id; if (c.reservas.trim() && !m.reservas.includes(c.reservas)) m.reservas = m.reservas.trim() ? `${m.reservas} | ${c.reservas}` : c.reservas; else return; }
+    else minha.cmrs.push(m ? { numero: c.numero, reservas: c.reservas } : { ...c });
+    mexeu = true;
+  });
+  return mexeu;
+}
+
+/**
+ * Lança erro se o celular recusar; quem chama mostra o aviso. "mesmaData" = mudança interna, que não conta como mexida.
+ * Devolve true se outra janela tinha mudado a mesma página: "d" fica com as duas coisas e a tela tem de ser refeita.
+ */
 export function gravar(d, mesmaData = false) {
-  const id = idDe(d);
+  const id = idDe(d), guardado = localStorage.getItem(chave(id)), daqui = visto.get(id), outra = guardado !== null && guardado !== daqui ? limparDia(lerTexto(guardado)) : null;
+  const juntou = !!outra && juntarVersoes(d, limparDia(lerTexto(daqui ?? null)), outra), era = d.alterado;
   // sempre para a frente, mesmo que o relógio do celular ande para trás: no Drive fica a versão mais nova
-  if (!mesmaData) d.alterado = Math.max(Date.now(), (dias.get(id)?.alterado ?? 0) + 1, (lerChave(chaveFora(id))?.alterado ?? 0) + 1);
-  localStorage.setItem(chave(id), JSON.stringify(d));
-  localStorage.removeItem(chaveFora(id));
-  dias.set(id, d);
+  if (!mesmaData || juntou) d.alterado = Math.max(Date.now(), (dias.get(id)?.alterado ?? 0) + 1, (outra?.alterado ?? 0) + 1, (lerChave(chaveFora(id))?.alterado ?? 0) + 1);
+  // jornada seguida ao vivo: agora mesmo, ou até esta gravação, que lhe pôs o fim
+  if (!d.vivo && [d, limparDia(lerTexto(guardado))].some(x => x && trabalhoAoVivo(x, agoraAbs()) != null)) d.vivo = true;
+  // se não coube, a página não fica com a data de uma gravação que não houve: o que está na tela não se pode perder
+  try { escrever(d); } catch (e) { if (era === undefined) delete d.alterado; else d.alterado = era; throw e; }
   mudou();
+  return juntou;
+}
+function escrever(d) {
+  const id = idDe(d), t = JSON.stringify(d);
+  localStorage.setItem(chave(id), t);
+  localStorage.removeItem(chaveFora(id));
+  dias.set(id, d); visto.set(id, t);
+}
+/** Põe aqui uma página que veio do Drive ou de uma cópia, tal como veio. */
+export function receber(d) {
+  // as fotos deste celular estão ligadas ao código de cada CMR: o mesmo número continua com o mesmo código
+  const aqui = dias.get(idDe(d));
+  for (const c of d.cmrs) {
+    const meu = c.numero && aqui?.cmrs.find(x => x.id && x.numero === c.numero);
+    if (meu && !d.cmrs.some(x => x !== c && x.id === meu.id)) c.id = meu.id;
+  }
+  escrever(d);
+}
+/**
+ * O Drive tem uma versão mais nova desta página, e a daqui tinha mudanças que ainda não subiram: ficam as duas coisas.
+ * "v" = a página do Drive. Devolve true se ficou exatamente a do Drive.
+ */
+export function conciliar(v) {
+  const minha = dias.get(v.id), d = v.apagada ? null : limparDia(v);
+  // apagada num lado e mexida no outro: fica a página, nunca se perde o que foi escrito
+  if (!minha) { if (d) receber(d); else esquecerApagada(v.id, Infinity); mudou(); return true; }
+  const nova = d ?? structuredClone(minha);
+  if (d && !juntarVersoes(nova, null, minha)) { receber(d); mudou(); return true; }
+  nova.alterado = Math.max(Date.now(), minha.alterado + 1, v.alterado + 1);
+  if (d) receber(nova); else escrever(nova);
+  mudou();
+  return false;
 }
 export function apagar(id) {
   const d = dias.get(id);
-  localStorage.removeItem(chave(id)); dias.delete(id);
+  localStorage.removeItem(chave(id)); dias.delete(id); visto.delete(id);
   try { if (d) localStorage.setItem(chaveFora(id), JSON.stringify({ ...d, alterado: Math.max(Date.now(), d.alterado + 1) })); } catch (e) { console.error(e); }
   mudou();
 }
 /** Tira daqui uma página que já foi apagada no Drive. */
-export function tirar(id) { localStorage.removeItem(chave(id)); dias.delete(id); }
+export function tirar(id) { localStorage.removeItem(chave(id)); dias.delete(id); visto.delete(id); }
 
 // Blocos de trabalho do último cartão lido, em minutos UTC: { de, ate, t: [[início, fim], …] }.
 function prepararCartao(c) {
@@ -134,14 +207,7 @@ export function repor(conteudo) {
     if (!d) { r.recusados++; continue; }
     const aqui = dias.get(idDe(d));
     if (aqui && aqui.alterado >= d.alterado) { r.mantidos++; continue; }
-    // as fotos deste celular estão ligadas ao código de cada CMR: o mesmo número continua com o mesmo código
-    for (const c of d.cmrs) {
-      const meu = c.numero && aqui?.cmrs.find(x => x.id && x.numero === c.numero);
-      if (meu && !d.cmrs.some(x => x !== c && x.id === meu.id)) c.id = meu.id;
-    }
-    localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
-    localStorage.removeItem(chaveFora(idDe(d)));
-    dias.set(idDe(d), d);
+    receber(d);
     r.repostos++;
   }
   const c = limparCfg(b.cfg);

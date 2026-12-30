@@ -78,7 +78,10 @@ export function repor(fotos) {
   const fora = lerApagadas(); fotos.forEach(f => delete fora[f.id]); guardarApagadas(fora);
   lista = [...lista.filter(f => !fotos.some(x => x.id === f.id)), ...fotos].sort((a, b) => a.feita - b.feita);
 }
-export async function marcarEnviadas(fotos) { await gravar(s => fotos.forEach(f => s.put({ ...f, enviada: true }))); fotos.forEach(f => { f.enviada = true; }); }
+// "enviada" = ele a entregou a algum aplicativo; "noDrive" = a ponte confirmou que a guardou, e em qual Drive.
+const anotar = async (fotos, mais) => { await gravar(s => fotos.forEach(f => s.put({ ...f, ...mais }))); fotos.forEach(f => Object.assign(f, mais)); };
+export const marcarEnviadas = fotos => anotar(fotos, { enviada: true });
+export const marcarNoDrive = (fotos, destino) => anotar(fotos, { noDrive: destino });
 
 /** CMR-2027-01-05-123456789-1812.jpg: dá para achar no Drive pela data ou pelo número. */
 export function nome(f, cmrs = []) {

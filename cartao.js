@@ -162,6 +162,22 @@ function ultimoSinal({ atos, veiculos: vs, locais: ls }, agora) {
 }
 const PROVA = ['inicio', 'fim', 'conducao', 'martelos'];
 
+/** Até onde o cartão sabe o que se passou numa jornada ainda aberta: o fim do último bloco, ou o começo do que está a correr. */
+const sabidoAte = j => j.aberta ? Math.max(j.ate, j.atos.at(-1).de) : j.ate;
+/**
+ * As pausas de uma jornada aberta: até onde o cartão sabe, valem as dele; daí em diante, as marcadas no aplicativo.
+ * Uma pausa que ficou aberta e que o cartão mostra que já acabou deixa de travar a contagem.
+ */
+function pausasCertas(j, marcadas, ate) {
+  const l = [], sabe = sabidoAte(j);
+  let antes = j.de;
+  for (const x of j.atos) if (x.a >= TRAB) { if (x.de > antes) l.push([antes, x.de]); antes = Math.max(antes, x.ate ?? x.de); }
+  if (sabe > antes) l.push([antes, sabe]);
+  const depois = (marcadas ?? []).filter(([a, b]) => b == null ? a >= sabe : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
+  // se o cartão já mostra repouso, está em pausa desde aí
+  return [...l, ...(depois.length || j.aberta || ate <= sabe ? depois : [[sabe, null]])];
+}
+
 /**
  * Passa o cartão para as páginas. Não grava nada: devolve o que há para gravar. Traz todas as jornadas do cartão.
  * Só preenche o que está vazio ou o que já tinha vindo do cartão. O que foi escrito à mão fica, mas a página
@@ -207,12 +223,11 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const provado = { ...d.provado };
     for (const k of PROVA) if (v[k] !== '' && !(antigo && provado[k])) provado[k] = v[k];
     const outraProva = PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
-    // jornada ainda aberta: a contagem ao vivo segue do último trabalho que o cartão mostra, em pausa se ele já mostra repouso
-    if (j === ultima && !fechada && !d.fim && !(d.acerto >= j.ate)) {
-      d.acerto = j.ate; mudou = true;
-      const depois = (d.pausas ?? []).filter(x => (x[1] ?? Infinity) > j.ate);
-      if (!j.aberta && !depois.length && ate > j.ate) d.pausas = [...(d.pausas ?? []), [j.ate, null]];
-    }
+    // a contagem ao vivo acerta-se pelo cartão. Já fechada: o total é o dele até onde ele chega.
+    const aberta = j === ultima && !fechada && !d.fim, em = aberta ? sabidoAte(j) : Math.max(j.ate, Math.min(ate, R.jornada(d).fim ?? j.ate));
+    const total = j.conducao + j.martelos; // um acerto feito à mão mais tarde só vale se não for menos do que o cartão prova
+    if ((aberta || velha?.vivo || (velha && !velha.fim)) && !(d.acerto?.em >= em && d.acerto.total >= total)) { d.acerto = { em, total }; mudou = true; }
+    if (aberta) { const p = pausasCertas(j, d.pausas, ate); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
     if (!mudou && !outraProva) continue;
     d.doCartao = dc; d.provado = provado;
     mudadas.set(id, d);
