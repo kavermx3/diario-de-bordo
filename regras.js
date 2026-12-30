@@ -1,0 +1,331 @@
+// Contas do diário: horas, amplitude, condução, repousos e feriados.
+// Sem ecrã nem armazenamento aqui, para poder ser testado sozinho.
+// Base: Reg. (CE) 561/2006, arts. 4.º, 6.º e 8.º.
+// As horas são "de relógio", como no caderno: o app não converte fusos.
+
+export const LIMITES = {
+  diaria: 9 * 60, diariaMax: 10 * 60, dezPorSemana: 2,
+  semanal: 56 * 60, bissemanal: 90 * 60, reduzidos: 3,
+  semanalRegular: 45 * 60, semanalReduzido: 24 * 60, noite: 10 * 60,
+};
+
+const DIA = 1440;
+const pad = n => String(n).padStart(2, '0');
+
+// ---------- horas e durações ----------
+
+/** Enquanto se digita: "1221" vira "12:21". */
+export function formatarDigitado(texto) {
+  const d = String(texto ?? '').replace(/\D/g, '').slice(0, 4);
+  return d.length <= 2 ? d : d.slice(0, -2) + ':' + d.slice(-2);
+}
+
+/** Ao sair do campo: "9" vira "09:00", "629" vira "06:29". */
+export function completar(texto) {
+  const d = String(texto ?? '').replace(/\D/g, '').slice(0, 4);
+  if (!d) return '';
+  if (d.length <= 2) return pad(+d) + ':00';
+  return pad(+d.slice(0, -2)) + ':' + d.slice(-2);
+}
+
+/** "6:29" → 389. Vazio ou inválido → null. */
+export function lerDuracao(texto) {
+  const m = /^(\d{1,3}):(\d{2})$/.exec(String(texto ?? '').trim());
+  if (!m || +m[2] > 59) return null;
+  return +m[1] * 60 + +m[2];
+}
+
+export function lerHora(texto) {
+  const v = lerDuracao(texto);
+  return v == null || v >= DIA ? null : v;
+}
+
+export function fmtDuracao(min) {
+  if (min == null) return '–';
+  const a = Math.abs(Math.round(min));
+  return (min < 0 ? '−' : '') + Math.floor(a / 60) + ':' + pad(a % 60);
+}
+
+// ---------- datas ("AAAA-MM-DD") ----------
+
+export const numDia = iso => { const [a, m, d] = iso.split('-').map(Number); return Date.UTC(a, m - 1, d) / 864e5; };
+export const isoDe = n => new Date(n * 864e5).toISOString().slice(0, 10);
+export const somarDias = (iso, n) => isoDe(numDia(iso) + n);
+/** 0 = segunda … 6 = domingo */
+export const diaSemana = iso => (numDia(iso) + 3) % 7;
+export const segundaDe = iso => somarDias(iso, -diaSemana(iso));
+export function dataValida(iso) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso ?? '') && !Number.isNaN(numDia(iso)) && isoDe(numDia(iso)) === iso;
+}
+/** Instante em minutos → { data, hora } */
+export function instante(abs) {
+  const n = Math.floor(abs / DIA);
+  return { data: isoDe(n), hora: pad(Math.floor((abs - n * DIA) / 60)) + ':' + pad((abs - n * DIA) % 60) };
+}
+/** Relógio do telemóvel → instante no mesmo formato. */
+export function agoraAbs(d = new Date()) {
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5 * DIA + d.getHours() * 60 + d.getMinutes();
+}
+
+// ---------- jornada (amplitude e repouso seguinte) ----------
+
+export function jornada(dia) {
+  const dupla = dia.condutores === 2;
+  const lim = dupla ? { a11: 19 * 60, a9: 21 * 60, janela: 30 * 60 } : { a11: 13 * 60, a9: 15 * 60, janela: 24 * 60 };
+  const base = numDia(dia.data) * DIA;
+  const ini = lerHora(dia.inicio), fim = lerHora(dia.fim);
+  const r = { dupla, lim, inicio: null, ate11: null, ate9: null, fimJanela: null, fim: null, amplitude: null, repouso9: null, repouso11: null, estado: 'vazio' };
+  if (ini != null) {
+    r.inicio = base + ini;
+    r.ate11 = r.inicio + lim.a11;
+    r.ate9 = r.inicio + lim.a9;
+    r.fimJanela = r.inicio + lim.janela;
+    r.estado = 'aberta';
+  }
+  if (fim != null) {
+    r.fim = base + fim;
+    if (r.inicio != null && r.fim < r.inicio) r.fim += DIA; // terminou depois da meia-noite
+    r.repouso9 = r.fim + 9 * 60;
+    r.repouso11 = r.fim + 11 * 60;
+    if (r.inicio != null) {
+      r.amplitude = r.fim - r.inicio;
+      r.estado = r.amplitude <= lim.a11 ? 'regular' : r.amplitude <= lim.a9 ? 'reduzido' : 'excedido';
+    }
+  }
+  return r;
+}
+
+/** A hora legal muda no último domingo de março e de outubro. */
+export function mudaHora(de, ate) {
+  for (const ano of new Set([instante(de).data.slice(0, 4), instante(ate).data.slice(0, 4)])) {
+    for (const ultimo of [`${ano}-03-31`, `${ano}-10-31`]) {
+      const dom = numDia(ultimo) - ((diaSemana(ultimo) + 1) % 7);
+      if (de < dom * DIA + 180 && ate > dom * DIA + 60) return true;
+    }
+  }
+  return false;
+}
+
+// ---------- trabalho noturno ----------
+// Decreto-Lei n.º 84/2026, art. 22.º: se o trabalho apanhar algum minuto entre as 0 e as 5 h, não pode passar
+// de 10 h (condução + outro trabalho, sem pausas nem disponibilidade) em cada 24 h.
+// As 24 h contam do início da jornada (entendimento da ACT). Com repouso de 9 h, o começo da jornada seguinte
+// ainda cai dentro delas: a lei não o diz às claras, aqui conta-se por segurança.
+
+/** Condução + martelos. null = nada lançado. */
+export function tempoTrabalho(d) {
+  const c = lerDuracao(d.conducao), m = lerDuracao(d.martelos);
+  return c == null && m == null ? null : (c ?? 0) + (m ?? 0);
+}
+
+const relogioDe = abs => ((abs % DIA) + DIA) % DIA;
+/** Há algum minuto entre as 0 e as 5 h em [de, ate)? */
+export const tocaNoite = (de, ate) => relogioDe(de) < 300 || Math.floor((ate - 1) / DIA) > Math.floor(de / DIA);
+
+/** Onde vai a jornada: o fim lançado, ou agora se ainda está aberta. null = página antiga sem fim. */
+const ateOnde = (j, agora) => j.fim ?? (agora >= j.inicio && agora < j.fimJanela ? Math.max(agora, j.inicio + 1) : null);
+
+/**
+ * As 24 h que começam no início de "dia", juntando o que a jornada seguinte já trabalhou dentro delas.
+ * Só se sabem os totais de cada jornada, por isso a parte da seguinte tem um mínimo e um máximo.
+ * estado: livre (não é noturna), falta (sem horas lançadas), ok, talvez, passou.
+ */
+export function noite(dia, seguinte, agora) {
+  const j = jornada(dia);
+  if (j.inicio == null) return null;
+  const fecha = j.inicio + DIA;
+  const r = { inicio: j.inicio, fim: j.fim, fecha, propria: tocaNoite(j.inicio, ateOnde(j, agora) ?? j.inicio + 1), entra: false, trabalho: tempoTrabalho(dia), min: null, max: null, resta: null };
+  let noturna = r.propria, oMin = 0, oMax = 0;
+  const s = seguinte ? jornada(seguinte) : null;
+  if (s?.inicio != null && s.inicio < fecha && s.inicio >= (j.fim ?? j.inicio)) {
+    r.entra = true;
+    const ate = ateOnde(s, agora), w = tempoTrabalho(seguinte) ?? 0;
+    noturna ||= tocaNoite(s.inicio, Math.min(fecha, ate ?? s.inicio + 1));
+    oMax = Math.min(w, Math.min(fecha, ate ?? fecha) - s.inicio);
+    oMin = ate == null ? 0 : Math.max(0, Math.min(oMax, w - Math.max(0, ate - fecha)));
+  }
+  if (r.trabalho != null) { r.min = r.trabalho + oMin; r.max = r.trabalho + oMax; r.resta = LIMITES.noite - r.max; }
+  r.estado = !noturna ? 'livre' : r.trabalho == null ? 'falta' : r.min > LIMITES.noite ? 'passou' : r.max > LIMITES.noite ? 'talvez' : 'ok';
+  return r;
+}
+
+/** Depois de terminar: o que acontece se recomeçar com 9 h de repouso. null = as 24 h já fecharam, sem risco. */
+export function recomeco(n) {
+  if (n?.fim == null || n.entra) return null;
+  const cedo = n.fim + 9 * 60;
+  if (cedo >= n.fecha || (!n.propria && !tocaNoite(cedo, n.fecha))) return null;
+  // Se a jornada em si não é noturna, basta não trabalhar entre as 0 e as 5 h.
+  return { cedo, livre5: !n.propria && relogioDe(cedo) < 300 && relogioDe(n.fecha) > 300 };
+}
+
+/** Fora de Portugal há 1 h de diferença e a lei não diz que relógio vale: avisa quem está a menos de 1 h do limite. */
+export const pertoDaNoite = n => n != null && !n.propria && (relogioDe(n.inicio) < 360 || (n.fim != null && relogioDe(n.fim - 1) >= 1380));
+
+// ---------- condução: semana e duas semanas ----------
+// "partida" = o que já tinha sido feito antes de começar a usar o app:
+// { data, semana:"34:03", anterior:"40:00", dez:1, reduzidos:0 }
+
+const conta = (dia, partida) => !partida?.data || dia.data >= partida.data;
+
+/** Soma de uma semana (segunda a domingo), até "ate" inclusive. total = null quando falta informação. */
+export function somaSemana(dias, partida, segunda, ate = somarDias(segunda, 6)) {
+  const domingo = somarDias(segunda, 6);
+  const lista = dias.filter(d => d.data >= segunda && d.data <= domingo && d.data <= ate);
+  const contam = lista.filter(d => conta(d, partida));
+  const s = { total: null, dez: null, trabalho: 0, km: 0, semConducao: [], lancado: 0 };
+  let dez = 0;
+  for (const d of contam) {
+    const c = lerDuracao(d.conducao);
+    if (c == null) { if (d.inicio || d.fim) s.semConducao.push(d.data); continue; }
+    s.lancado += c;
+    if (c > LIMITES.diaria) dez++;
+  }
+  for (const d of lista) { s.trabalho += tempoTrabalho(d) ?? 0; s.km += kmTotal(d) ?? 0; }
+  if (partida?.data) {
+    const s0 = segundaDe(partida.data), anterior = somarDias(s0, -7);
+    if (segunda > s0) { s.total = s.lancado; s.dez = dez; }
+    else if (segunda === s0) {
+      const b = lerDuracao(partida.semana);
+      if (b != null && ate >= partida.data) s.total = b + s.lancado;
+      if (partida.dez != null && ate >= partida.data) s.dez = partida.dez + dez;
+    } else if (segunda === anterior) s.total = lerDuracao(partida.anterior);
+  }
+  return s;
+}
+
+/** Saldos no fim do dia "ate". Sem histórico suficiente devolve null: nunca inventa saldo. */
+export function saldos(dias, partida, ate) {
+  const seg = segundaDe(ate);
+  const atual = somaSemana(dias, partida, seg, ate);
+  const ant = somaSemana(dias, partida, somarDias(seg, -7));
+  const r = { atual, anterior: ant, semana: null, bissemanal: null, limitadoPor: null, proxima: null };
+  if (atual.total != null) r.proxima = Math.min(LIMITES.semanal, LIMITES.bissemanal - atual.total);
+  if (atual.total != null && ant.total != null) {
+    const por56 = LIMITES.semanal - atual.total;
+    r.bissemanal = LIMITES.bissemanal - ant.total - atual.total;
+    r.semana = Math.min(por56, r.bissemanal);
+    r.limitadoPor = r.bissemanal < por56 ? '90' : '56';
+  }
+  r.reduzidos = reduzidosUsados(dias, partida, ate);
+  return r;
+}
+
+export const ehSemanal = rep => rep === 's45' || rep === 's24';
+
+/** Repousos diários reduzidos desde o último repouso semanal. null = não dá para saber. */
+export function reduzidosUsados(dias, partida, ate) {
+  let n = 0;
+  const antes = dias.filter(d => d.data <= ate).sort((a, b) => a.data < b.data ? 1 : -1);
+  for (const d of antes) {
+    if (ehSemanal(d.repouso)) return n;
+    if (!conta(d, partida)) break;
+    if (d.repouso === 'd9') n++;
+  }
+  if (!partida?.data || partida.reduzidos == null || ate < partida.data) return null;
+  return n + partida.reduzidos;
+}
+
+/** Dias já fechados, desde o último semanal, sem repouso marcado: o contador de reduzidos pode estar baixo. */
+export function semRepouso(dias, partida, ate) {
+  const faltam = [];
+  for (const d of dias.filter(d => d.data <= ate && conta(d, partida)).sort((a, b) => a.data < b.data ? 1 : -1)) {
+    if (ehSemanal(d.repouso)) break;
+    if (!d.repouso && d.fim) faltam.unshift(d.data);
+  }
+  return faltam;
+}
+
+export function kmTotal(d) {
+  const a = d.kmSaida === '' || d.kmSaida == null ? null : +d.kmSaida;
+  const b = d.kmChegada === '' || d.kmChegada == null ? null : +d.kmChegada;
+  return a == null || b == null || b < a ? null : b - a;
+}
+
+// ---------- página nova: traz o que não costuma mudar ----------
+
+export function paginaNova(data, dias) {
+  const ant = dias.filter(d => d.data < data).sort((a, b) => a.data < b.data ? 1 : -1)[0];
+  const nova = {
+    data, condutores: 1, inicio: '', fim: '', saida: '', chegada: '', cmrs: [{ numero: '', reservas: '' }],
+    matricula: '', reboque: '', kmSaida: '', kmChegada: '', conducao: '', martelos: '', repouso: '', semanalHoras: '',
+    adr: false, cargas: false, noturno: false, fora: false, ferry: false, ferryDe: '', ferryPara: '',
+    condutor1: '', condutor2: '', combustivel: false, combustivelValor: '', adblue: false, adblueValor: '',
+    frigorifico: false, frigorificoValor: '', notas: '', trazidoDe: '',
+  };
+  if (ant) Object.assign(nova, {
+    condutores: ant.condutores, matricula: ant.matricula, reboque: ant.reboque, kmSaida: ant.kmChegada,
+    saida: ant.chegada, condutor1: ant.condutor1, condutor2: ant.condutor2, trazidoDe: ant.data,
+  });
+  return nova;
+}
+
+// ---------- procura ----------
+
+export const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+export const SEMANA = ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo'];
+const simples = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const colado = s => simples(s).replace(/[^a-z0-9]/g, '');
+
+export function procurar(dias, texto) {
+  const termos = simples(texto).split(/\s+/).filter(Boolean);
+  const ordem = [...dias].sort((a, b) => a.data < b.data ? 1 : -1);
+  if (!termos.length) return ordem;
+  const inteiro = colado(texto);
+  return ordem.filter(d => {
+    const [a, m, di] = d.data.split('-');
+    const codigos = [d.matricula, d.reboque, ...d.cmrs.map(c => c.numero)];
+    const palha = simples([`${di}/${m}/${a}`, `${+di}/${+m}/${a}`, `${di}-${m}-${a}`, d.data, MESES[m - 1], SEMANA[diaSemana(d.data)],
+      ...codigos, d.saida, d.chegada, d.notas, d.ferryDe, d.ferryPara, d.condutor1, d.condutor2, ...d.cmrs.map(c => c.reservas)].join(' | '));
+    // matrícula e CMR também com ou sem traços e espaços
+    if (inteiro.length >= 3 && !texto.includes('/') && codigos.some(c => colado(c).includes(inteiro))) return true;
+    return termos.every(t => palha.includes(t));
+  });
+}
+
+// ---------- feriados nacionais (os 12 países do caderno) ----------
+
+export const PAISES = { P: 'Portugal', D: 'Alemanha', A: 'Áustria', B: 'Bélgica', DK: 'Dinamarca', E: 'Espanha', F: 'França', I: 'Itália', L: 'Luxemburgo', NL: 'Países Baixos', UK: 'Reino Unido', CH: 'Suíça' };
+
+function pascoa(a) {
+  const g = a % 19, c = Math.floor(a / 100), h = (c - Math.floor(c / 4) - Math.floor((8 * c + 13) / 25) + 19 * g + 15) % 30;
+  const i = h - Math.floor(h / 28) * (1 - Math.floor(29 / (h + 1)) * Math.floor((21 - g) / 11));
+  const j = (a + Math.floor(a / 4) + i + 2 - c + Math.floor(c / 4)) % 7, l = i - j;
+  const m = 3 + Math.floor((l + 40) / 44);
+  return `${a}-${pad(m)}-${pad(l + 28 - 31 * Math.floor(m / 4))}`;
+}
+
+const memo = {};
+export function feriadosDoAno(ano) {
+  if (memo[ano]) return memo[ano];
+  const p = pascoa(ano), f = s => s.split(' ').map(x => `${ano}-${x}`), m = (...n) => n.map(x => somarDias(p, x));
+  const segundaApos = iso => somarDias(iso, (7 - diaSemana(iso)) % 7);
+  const ultimaSegunda = iso => segundaDe(iso);
+  const nl = diaSemana(`${ano}-04-27`) === 6 ? '04-26' : '04-27';
+  // Reino Unido (Inglaterra): feriado em fim de semana passa para o dia útil seguinte
+  const uk = [];
+  const util = iso => { while (diaSemana(iso) > 4 || uk.includes(iso)) iso = somarDias(iso, 1); return iso; };
+  uk.push(util(`${ano}-01-01`));
+  const natal = `${ano}-12-25`, box = `${ano}-12-26`;
+  if (diaSemana(box) < 5) uk.push(box);
+  uk.push(util(natal));
+  if (diaSemana(box) >= 5) uk.push(util(box));
+  uk.push(...m(-2, 1), segundaApos(`${ano}-05-01`), ultimaSegunda(`${ano}-05-31`), ultimaSegunda(`${ano}-08-31`));
+  return memo[ano] = {
+    P: [...f('01-01 04-25 05-01 06-10 08-15 10-05 11-01 12-01 12-08 12-25'), ...m(-2, 0, 60)],
+    D: [...f('01-01 05-01 10-03 12-25 12-26'), ...m(-2, 1, 39, 50)],
+    A: [...f('01-01 01-06 05-01 08-15 10-26 11-01 12-08 12-25 12-26'), ...m(1, 39, 50, 60)],
+    B: [...f('01-01 05-01 07-21 08-15 11-01 11-11 12-25'), ...m(1, 39, 50)],
+    DK: [...f('01-01 12-25 12-26'), ...m(-3, -2, 0, 1, 39, 49, 50)],
+    E: [...f('01-01 01-06 05-01 08-15 10-12 11-01 12-06 12-08 12-25'), ...m(-2)],
+    F: [...f('01-01 05-01 05-08 07-14 08-15 11-01 11-11 12-25'), ...m(1, 39, 50)],
+    I: [...f('01-01 01-06 04-25 05-01 06-02 08-15 10-04 11-01 12-08 12-25 12-26'), ...m(0, 1)],
+    L: [...f('01-01 05-01 05-09 06-23 08-15 11-01 12-25 12-26'), ...m(1, 39, 50)],
+    NL: [...f(`01-01 ${nl} 12-25 12-26`), ...m(0, 1, 39, 49, 50)],
+    UK: uk,
+    CH: [...f('01-01 08-01 12-25'), ...m(39)],
+  };
+}
+export function feriadosEm(iso) {
+  const f = feriadosDoAno(+iso.slice(0, 4));
+  return Object.keys(PAISES).filter(c => f[c].includes(iso));
+}

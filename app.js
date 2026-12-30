@@ -1,0 +1,512 @@
+import * as R from './regras.js';
+import * as D from './dados.js';
+import { pdfDia, pdfTabela, dataLonga, dataCurta, REPOUSO } from './pdf.js';
+
+// ---------- peças ----------
+const $ = s => document.querySelector(s);
+function h(tag, props = {}, ...filhos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e) e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...filhos.flat(9).filter(f => f != null && f !== false));
+  return e;
+}
+const ICONES = {
+  hoje: 'M6 4h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 2v4M12 2v4M16 2v4M8 12h8M8 16h5',
+  semana: 'M4 20V10M9.3 20V4M14.6 20v-7M20 20V8',
+  procurar: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  ajustes: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.8v4.4M9 14.8v4.4',
+  antes: 'M15 5l-7 7 7 7', depois: 'M9 5l7 7-7 7',
+};
+function icone(n) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', ICONES[n]); s.append(p);
+  return s;
+}
+let seq = 0;
+const folha = (titulo, ...f) => h('section', { class: 'folha' }, titulo && h('h2', {}, titulo), f);
+const maiuscula = s => s[0].toUpperCase() + s.slice(1);
+const milhar = n => String(n).replace(/\B(?=(\d{3})+$)/g, '.');
+const hojeIso = () => R.instante(R.agoraAbs()).data;
+
+function avisar(texto, acao, rotulo, fixo) {
+  const cx = h('div', {}, h('span', {}, texto), acao && h('button', { type: 'button', onclick: () => { cx.remove(); acao(); } }, rotulo));
+  $('#aviso').replaceChildren(cx);
+  if (!fixo) setTimeout(() => cx.remove(), acao ? 9000 : 4000);
+}
+function perguntar(titulo, texto, sim) {
+  return new Promise(ok => {
+    const d = h('dialog', { onclose: () => { ok(d.returnValue === 'sim'); d.remove(); } },
+      h('h2', {}, titulo), h('p', {}, texto),
+      h('div', { class: 'acoes' }, h('button', { class: 'botao perigo largo', type: 'button', onclick: () => d.close('sim') }, sim),
+        h('button', { class: 'botao largo', type: 'button', onclick: () => d.close('') }, 'Cancelar')));
+    document.body.append(d); d.showModal();
+  });
+}
+
+/** Campo de horas: digita-se 629 e aparece 6:29. "tipo" = hora (até 23:59) ou duracao. */
+function campoHora(rotulo, valor, mudou, { tipo = 'hora', botaoAgora = false, dica } = {}) {
+  const id = 'c' + ++seq;
+  const erro = h('p', { class: 'dica mal', id: id + 'e' });
+  const cx = h('div', { class: 'campo' });
+  const ler = tipo === 'hora' ? R.lerHora : R.lerDuracao;
+  const verificar = () => {
+    const v = inp.value, mal = v !== '' && ler(v) == null;
+    cx.classList.toggle('erro', mal); inp.setAttribute('aria-invalid', mal);
+    erro.textContent = mal ? (tipo === 'hora' ? 'Hora que não existe' : 'Minutos vão até 59') : '';
+  };
+  const inp = h('input', {
+    id, class: 'txt hora', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '--:--', value: valor ?? '', 'aria-describedby': id + 'e',
+    oninput: () => { inp.value = R.formatarDigitado(inp.value); mudou(R.completar(inp.value)); if (inp.value.length >= 4) verificar(); },
+    onblur: () => { inp.value = R.completar(inp.value); verificar(); }, // já está guardado: aqui só muda a forma
+  });
+  cx.append(h('label', { htmlFor: id }, rotulo), inp);
+  if (botaoAgora) cx.append(h('button', { type: 'button', class: 'botao leve', 'aria-label': `${rotulo}: pôr a hora de agora`, onclick: () => { inp.value = R.instante(R.agoraAbs()).hora; mudou(inp.value); verificar(); } }, 'Agora'));
+  if (dica) cx.append(h('p', { class: 'dica' }, dica));
+  cx.append(erro);
+  verificar();
+  return cx;
+}
+function campoTexto(rotulo, valor, mudou, { numero = false, codigo = false, dica, area = false, ...mais } = {}) {
+  const id = 'c' + ++seq;
+  const inp = h(area ? 'textarea' : 'input', {
+    id, class: 'txt' + (codigo ? ' codigo' : ''), value: valor ?? '', autocomplete: 'off', ...(numero ? { inputMode: 'numeric' } : {}),
+    ...(codigo ? { autocapitalize: 'characters', spellcheck: 'false' } : {}), ...mais,
+    oninput: () => { if (numero) { const s = inp.value.replace(/\D/g, '').slice(0, 8); if (s !== inp.value) inp.value = s; } mudou(codigo ? inp.value.toUpperCase() : inp.value); },
+  });
+  return h('div', { class: 'campo' }, h('label', { htmlFor: id }, rotulo), inp, dica && h('p', { class: 'dica' }, dica));
+}
+function escolha(legenda, opcoes, atual, mudou, { varias = false, livre = false, grade = false } = {}) {
+  const nome = 'g' + ++seq;
+  let sel = atual;
+  return h('fieldset', { class: 'opcoes' + (grade ? ' grade' : '') }, h('legend', {}, legenda), opcoes.map(([v, r]) => {
+    const i = h('input', { type: varias ? 'checkbox' : 'radio', name: nome, checked: varias ? !!atual[v] : atual === v,
+      onchange: () => { if (!varias) sel = v; mudou(v, i.checked); },
+      onclick: () => { if (livre && sel === v) { i.checked = false; sel = ''; mudou('', false); } } }); // tocar de novo desmarca
+    return h('label', { class: 'opcao' }, i, h('span', {}, r));
+  }));
+}
+const bolas = (usadas, max) => h('span', { class: 'bolas', role: 'img', 'aria-label': `${usadas} de ${max}` },
+  Array.from({ length: Math.max(max, usadas) }, (_, i) => h('i', { class: i >= max ? 'demais' : i < usadas ? 'usada' : '' })));
+function saldo(rotulo, resta, limite, nota) {
+  const usado = limite - resta, i = h('i', { class: resta < 0 ? 'mal' : '' });
+  i.style.transform = `scaleX(${Math.min(1, Math.max(0, usado / limite))})`;
+  return h('div', { class: 'saldo' }, h('span', {}, rotulo), h('b', { class: resta < 0 ? 'mal' : '' }, R.fmtDuracao(resta)), h('div', { class: 'barra' }, i), nota && h('small', {}, nota));
+}
+
+// ---------- entregar arquivos (PDF e cópia) ----------
+const celular = matchMedia('(pointer: coarse)').matches;
+async function entregar(conteudo, nome, tipo) {
+  const arq = new File([conteudo], nome, { type: tipo });
+  if (celular && navigator.canShare?.({ files: [arq] })) {
+    try { await navigator.share({ files: [arq], title: nome }); return 'enviado'; }
+    catch (e) { if (e.name === 'AbortError') return 'cancelado'; }
+  }
+  const url = URL.createObjectURL(arq), a = h('a', { href: url, download: nome });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return 'baixado';
+}
+async function entregarPdf(fazer, nome) {
+  try { if (await entregar(fazer(), nome, 'application/pdf') === 'baixado') avisar('PDF guardado em Downloads.'); }
+  catch (e) { console.error(e); avisar('Não consegui gerar o PDF. Seus lançamentos continuam guardados.'); }
+}
+const pdfDoDia = d => entregarPdf(() => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome), `diario-${d.data}.pdf`);
+const pdfPeriodo = (dias, titulo, nome) => dias.length ? entregarPdf(() => pdfTabela(dias, titulo, D.cfg().nome), nome) : avisar('Não há dias lançados neste período.');
+async function guardarCopia() {
+  const r = await entregar(D.exportar(), `diario-de-bordo-copia-${hojeIso()}.txt`, 'text/plain');
+  if (r === 'cancelado') return;
+  D.gravarCfg({ ultimaCopia: hojeIso() });
+  avisar(r === 'baixado' ? 'Cópia guardada em Downloads.' : 'Cópia entregue ao aplicativo que você escolheu.');
+  desenhar();
+}
+const diasSemCopia = () => {
+  if (!D.todos().length) return 0;
+  const u = D.cfg().ultimaCopia;
+  return u ? R.numDia(hojeIso()) - R.numDia(u) : Infinity;
+};
+
+// ---------- topo ----------
+function topoData(titulo, sub, valor, ir, passo) {
+  const inp = h('input', { type: 'date', value: valor, 'aria-label': 'Escolher a data', onchange: () => { if (R.dataValida(inp.value)) ir(inp.value); } });
+  inp.addEventListener('click', () => { try { inp.showPicker?.(); } catch { /* o toque normal já abre */ } });
+  $('#topo').replaceChildren(h('div', { class: 'linha-topo' },
+    h('button', { class: 'seta', type: 'button', 'aria-label': passo === 1 ? 'Dia anterior' : 'Semana anterior', onclick: () => ir(R.somarDias(valor, -passo)) }, icone('antes')),
+    h('div', { class: 'data' }, h('h1', {}, titulo), h('small', {}, sub), inp),
+    h('button', { class: 'seta', type: 'button', 'aria-label': passo === 1 ? 'Dia seguinte' : 'Semana seguinte', onclick: () => ir(R.somarDias(valor, passo)) }, icone('depois'))));
+}
+const topoSimples = t => $('#topo').replaceChildren(h('div', { class: 'linha-topo simples' }, h('h1', {}, t)));
+
+// ---------- trabalho noturno ----------
+const vizinhos = data => {
+  const l = D.todos().sort((x, y) => x.data < y.data ? -1 : 1);
+  return { antes: l.filter(d => d.data < data).at(-1), depois: l.find(d => d.data > data) };
+};
+const curta = iso => dataCurta(iso).slice(0, 5);
+const horaDe = (abs, base) => { const q = R.instante(abs); return q.hora + (q.data === base ? '' : ` de ${curta(q.data)}`); };
+const dezH = R.fmtDuracao(R.LIMITES.noite);
+
+/** Avisos curtos para o alto da página do dia. Devolve [classe, texto]. */
+function avisosNoite(dia, data) {
+  const agora = R.agoraAbs(), { antes, depois } = vizinhos(data), sai = [], f = R.fmtDuracao;
+  // 1. as 24 h da jornada anterior ainda estavam abertas quando esta começou
+  const a = antes && R.noite(antes, dia, agora);
+  if (a?.entra && a.estado !== 'livre') {
+    const ate = horaDe(a.fecha, data), de = curta(antes.data);
+    if (a.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h nas 24 h que começaram em ${de}. Somou ${f(a.min)}${a.max > a.min ? ` a ${f(a.max)}` : ''} até ${ate}.`]);
+    else if (a.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: pode ter passado das 10 h nas 24 h que começaram em ${de}. Somou até ${f(a.max)}. Confira o que trabalhou antes das ${ate}.`]);
+    else if (a.estado === 'falta') sai.push(['ambar', `As 24 h da jornada de ${de} só fecham às ${ate}. Lance a condução e os martelos daquele dia, para eu dizer quanto ainda pode trabalhar.`]);
+    else if (agora < a.fecha) sai.push(['ambar', a.resta > 0 ? `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, só pode trabalhar mais ${f(a.resta)}.` : `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, não pode trabalhar mais: já tem ${dezH}.`]);
+  }
+  // 2. as 24 h desta jornada
+  const n = R.noite(dia, depois, agora);
+  if (!n) return sai;
+  const ate = horaDe(n.fecha, data);
+  if (n.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h. Somou ${f(n.min)}${n.max > n.min ? ` a ${f(n.max)}` : ''} até ${ate}${n.entra ? `, já com o começo da jornada de ${curta(depois.data)}` : ''}.`]);
+  else if (n.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: com o começo da jornada de ${curta(depois.data)}, pode ter passado das 10 h até ${ate}. Somou até ${f(n.max)}.`]);
+  else if (n.propria && n.fim == null) sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho (condução + martelos) até ${ate}.${n.resta == null ? '' : n.resta > 0 ? ` Ainda pode trabalhar ${f(n.resta)}.` : ' Já não pode trabalhar mais.'}`]);
+  else if (n.propria && n.estado === 'falta') sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho até ${ate}. Lance a condução e os martelos, para eu fazer a conta.`]);
+  else if (!n.propria && n.fim == null && R.tocaNoite(n.inicio, n.inicio + R.jornada(dia).lim.a9)) sai.push(n.trabalho >= R.LIMITES.noite
+    ? ['ambar', `Você já tem ${f(n.trabalho)} de trabalho. Termine antes da meia-noite: depois dela, o máximo é 10 h.`]
+    : ['', 'Se trabalhar depois da meia-noite, esta jornada passa a ser noturna: no máximo 10 h de trabalho (condução + martelos).']);
+  const rc = R.recomeco(n);
+  if (rc && n.estado !== 'passou') {
+    const quanto = n.trabalho == null ? 'as horas dela somam com as de hoje, e o máximo é 10 h' : n.resta > 0 ? `só pode trabalhar mais ${f(n.resta)} até ${horaDe(n.fecha, data)}` : `passa das 10 h`;
+    sai.push(['ambar', rc.livre5 ? `Próxima jornada: se começar antes das 05:00, ${quanto}. Das 05:00 em diante, esse limite não conta.`
+      : n.propria ? `Próxima jornada: se começar antes das ${horaDe(n.fecha, data)}, ${quanto}.` : `Próxima jornada: se trabalhar entre as 0 e as 5 h, ${quanto}.`]);
+  }
+  if (R.pertoDaNoite(n)) sai.push(['ambar', 'Você está a menos de 1 hora do período das 0 às 5 h. Se o seu relógio não estava na hora de Portugal, conte como jornada noturna.']);
+  return sai;
+}
+/** A barra das 10 h, junto da condução. */
+function painelNoite(dia, data) {
+  const agora = R.agoraAbs(), { antes, depois } = vizinhos(data), sai = [], f = R.fmtDuracao;
+  const t = R.tempoTrabalho(dia);
+  sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
+  const a = antes && R.noite(antes, dia, agora);
+  if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
+  const n = R.noite(dia, depois, agora);
+  if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno: ainda posso trabalhar', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
+  return sai;
+}
+
+// ---------- tela: dia ----------
+let aberto = null; // página que está na tela, para notar mudanças feitas noutra janela
+function telaDia(data) {
+  const cfg = D.cfg();
+  const dia = D.ler(data) ? structuredClone(D.ler(data)) : R.paginaNova(data, D.todos());
+  aberto = dia;
+  const hoje = hojeIso(), recentes = data === hoje || data === R.somarDias(hoje, -1);
+  const [a, m, n] = data.split('-');
+  topoData(`${+n} de ${R.MESES[m - 1]}`, `${R.SEMANA[R.diaSemana(data)]}, ${a}${data === hoje ? ' (hoje)' : ''}`, data, d => ir('dia/' + d), 1);
+
+  const contas = [];
+  const refazer = () => contas.forEach(f => f());
+  const mudar = (campo, valor, jaa) => {
+    if (dia[campo] === valor) return;
+    dia[campo] = valor;
+    guardar(jaa);
+  };
+  // Guarda logo; as contas esperam a pessoa parar de digitar, para nada se mexer debaixo do dedo.
+  let espera;
+  const guardar = jaa => {
+    try { D.gravar(dia); } catch (e) { console.error(e); avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
+    clearTimeout(espera);
+    if (jaa) refazer(); else espera = setTimeout(refazer, 250);
+  };
+
+  // amplitude
+  const trilho = h('div', { class: 'trilho', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
+  const limites = h('div', { class: 'limites' }), recJornada = h('div', { class: 'pilha mais', 'aria-live': 'polite' });
+  contas.push(() => {
+    const j = R.jornada(dia), agora = R.agoraAbs();
+    const partes = [j.lim.a11, j.lim.a9 - j.lim.a11, j.lim.janela - j.lim.a9];
+    const aberta = j.inicio != null && j.fim == null && agora >= j.inicio && agora < j.fimJanela;
+    let feito = j.amplitude ?? (aberta ? agora - j.inicio : 0);
+    trilho.classList.toggle('vazio', j.inicio == null);
+    [...trilho.children].forEach((i, k) => { i.style.flex = `${partes[k]} 0 0`; i.style.setProperty('--cheio', Math.max(0, Math.min(1, feito / partes[k]))); feito -= partes[k]; });
+    const quando = abs => { if (abs == null) return ['--:--', '']; const q = R.instante(abs); return [q.hora, q.data === data ? '' : ` de ${q.data.slice(8)}/${q.data.slice(5, 7)}`]; };
+    const cel = (rot, abs, falta) => { const [hr, dd] = quando(abs); return h('div', {}, h('span', {}, rot), h('b', {}, hr), h('span', {}, falta ?? (dd ? dd.trim().replace('de ', 'dia ') : ' '))); };
+    const falta = abs => aberta ? (abs > agora ? `faltam ${R.fmtDuracao(abs - agora)}` : `passou ${R.fmtDuracao(agora - abs)}`) : null;
+    limites.replaceChildren(...(j.fim != null
+      ? [cel('Amplitude', null), cel('Repouso 9 h', j.repouso9), cel('Repouso 11 h', j.repouso11)]
+      : [cel(`${j.lim.a11 / 60} horas às`, j.ate11, falta(j.ate11)), cel(`${j.lim.a9 / 60} horas às`, j.ate9, falta(j.ate9)), cel(`${j.lim.janela / 60} horas às`, j.fimJanela)]));
+    if (j.fim != null) limites.firstChild.children[1].textContent = R.fmtDuracao(j.amplitude);
+    const rec = [];
+    const r = (cls, t) => rec.push(h('p', { class: 'recado ' + cls }, t));
+    for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
+    const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
+    if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
+    if (j.estado === 'excedido') r('mal', `Passou das ${h9} h de amplitude: não cabem 9 h de repouso dentro das ${j.lim.janela / 60} h. Confira as horas no tacógrafo.`);
+    if (j.inicio != null && R.mudaHora(j.inicio, j.fim != null ? j.repouso11 : j.fimJanela)) r('ambar', 'A hora muda nesta noite. Estas contas podem ficar 1 hora erradas: confira no tacógrafo.');
+    if (j.fim != null && R.diaSemana(data) === 6 && R.instante(j.fim).data !== data) r('ambar', 'Esta jornada passou de domingo para segunda. Aqui toda a condução conta na semana de domingo; no tacógrafo ela se divide à meia-noite.');
+    const ontem = D.todos().filter(d => d.data < data).sort((x, y) => x.data < y.data ? 1 : -1)[0];
+    if (ontem && j.inicio != null) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
+    recJornada.replaceChildren(...rec);
+    recJornada.hidden = !rec.length;
+  });
+  const fer = R.feriadosEm(data);
+  const trazido = dia.trazidoDe && !D.ler(data) ? h('p', { class: 'dica' }, `Veículo e local vieram da página de ${dataCurta(dia.trazidoDe).slice(0, 5)}. Corrija só o que mudou.`) : null;
+  const jornada = h('section', { class: 'folha argolas' }, h('h2', { class: 'so-leitor' }, 'Jornada'),
+    fer.length ? h('p', { class: 'recado', }, `Feriado nacional: ${fer.length === 12 ? 'nos 12 países' : fer.map(f => R.PAISES[f]).join(', ')}.`) : null,
+    h('div', { class: 'par' + (fer.length ? ' mais' : '') },
+      campoHora('Iniciei às', dia.inicio, v => mudar('inicio', v), { botaoAgora: recentes }),
+      campoHora('Terminei às', dia.fim, v => mudar('fim', v), { botaoAgora: recentes })),
+    h('div', { class: 'regua' }, trilho, limites), recJornada,
+    h('div', { class: 'mais' }, escolha('Condutores', [[1, '1 condutor'], [2, '2 condutores']], dia.condutores, v => { mudar('condutores', v, true); dupla.hidden = v !== 2; })));
+  const dupla = h('div', { class: 'par mais', hidden: dia.condutores !== 2 }, campoTexto('Condutor 1', dia.condutor1, v => mudar('condutor1', v)), campoTexto('Condutor 2', dia.condutor2, v => mudar('condutor2', v)));
+  jornada.append(dupla);
+
+  // viagem e CMR
+  const listaCmr = h('div', { class: 'pilha' });
+  const desenharCmr = focar => {
+    listaCmr.replaceChildren(...dia.cmrs.map((c, i) => h('div', { class: 'pilha' },
+      campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); }, { placeholder: 'Número do documento' }),
+      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); }))),
+      h('button', { type: 'button', class: 'botao leve', onclick: () => { dia.cmrs.push({ numero: '', reservas: '' }); guardar(); desenharCmr(true); } }, 'Juntar outro CMR'),
+      dia.cmrs.length > 1 && !dia.cmrs.at(-1).numero && !dia.cmrs.at(-1).reservas ? h('button', { type: 'button', class: 'botao', onclick: () => { dia.cmrs.pop(); guardar(); desenharCmr(); } }, 'Tirar o último, que está vazio') : '');
+    if (focar) listaCmr.querySelectorAll('input')[dia.cmrs.length * 2 - 2].focus();
+  };
+  desenharCmr();
+
+  // veículo
+  const kms = h('p', { class: 'dica', 'aria-live': 'polite' });
+  contas.push(() => {
+    const t = R.kmTotal(dia), mal = dia.kmSaida !== '' && dia.kmChegada !== '' && t == null;
+    kms.className = 'dica' + (mal ? ' mal' : '');
+    kms.textContent = mal ? 'Os Kms de chegada são menores que os de saída.' : t != null ? `Kms totais: ${milhar(t)}` : 'O total aparece quando os dois estiverem preenchidos.';
+  });
+
+  // condução
+  const painel = h('div', { class: 'pilha mais' });
+  contas.push(() => painel.replaceChildren(...painelNoite(dia, data), ...painelConducao(dia, data)));
+
+  // repouso
+  const horasSemanal = h('div', { class: 'mais', hidden: !R.ehSemanal(dia.repouso) }, campoHora('Horas de repouso semanal', dia.semanalHoras, v => mudar('semanalHoras', v), { tipo: 'duracao' }));
+  const recRep = h('p', { class: 'recado ambar mais', hidden: true });
+  contas.push(() => {
+    const hs = R.lerDuracao(dia.semanalHoras);
+    const t = dia.repouso === 's45' && hs != null && hs < R.LIMITES.semanalRegular ? 'Menos de 45 h é repouso semanal reduzido.'
+      : dia.repouso === 's24' && hs != null && hs < R.LIMITES.semanalReduzido ? 'Menos de 24 h não chega a ser repouso semanal.'
+      : dia.repouso === 'd11' && R.jornada(dia).estado === 'reduzido' ? `A amplitude passou das ${R.jornada(dia).lim.a11 / 60} h: marque “9 h, reduzido”, para o contador ficar certo.` : '';
+    recRep.textContent = t; recRep.hidden = !t;
+  });
+  const opRep = [['d11', '11 h'], ['d39', '3 + 9 h'], ['d9', '9 h, reduzido'], ['s45', 'Semanal 45 h'], ['s24', 'Semanal reduzido']];
+
+  // extras
+  const detalhe = {
+    ferry: h('div', { class: 'par', hidden: !dia.ferry }, campoTexto('Ferryboat / Comboio de', dia.ferryDe, v => mudar('ferryDe', v)), campoTexto('Para', dia.ferryPara, v => mudar('ferryPara', v))),
+  };
+  for (const [k, r] of [['combustivel', 'Combustível'], ['adblue', 'AdBlue'], ['frigorifico', 'Frigorífico']])
+    detalhe[k] = h('div', { hidden: !dia[k] }, campoTexto(`${r} (litros)`, dia[k + 'Valor'], v => mudar(k + 'Valor', v), { inputMode: 'decimal' }));
+  const extras = escolha('Toque no que aconteceu hoje', [['adr', 'Mercadorias perigosas'], ['cargas', 'Cargas e/ou descargas'], ['noturno', 'Trabalho noturno'], ['fora', 'Noite fora da residência'], ['ferry', 'Ferryboat / Comboio'], ['combustivel', 'Combustível'], ['adblue', 'AdBlue'], ['frigorifico', 'Frigorífico']],
+    dia, (k, v) => { mudar(k, v, true); if (detalhe[k]) detalhe[k].hidden = !v; }, { varias: true, grade: true });
+
+  $('#tela').replaceChildren(
+    jornada,
+    folha('Viagem', h('div', { class: 'pilha' }, trazido, h('div', { class: 'par' }, campoTexto('Local de saída', dia.saida, v => mudar('saida', v)), campoTexto('Local de chegada', dia.chegada, v => mudar('chegada', v))), listaCmr)),
+    folha('Veículo', h('div', { class: 'pilha' },
+      h('div', { class: 'par' }, campoTexto('Matrícula', dia.matricula, v => mudar('matricula', v), { codigo: true }), campoTexto('Reboque', dia.reboque, v => mudar('reboque', v), { codigo: true })),
+      h('div', { class: 'par' }, campoTexto('Kms de saída', dia.kmSaida, v => mudar('kmSaida', v), { numero: true }), campoTexto('Kms de chegada', dia.kmChegada, v => mudar('kmChegada', v), { numero: true })), kms)),
+    folha('Condução e trabalho', h('div', { class: 'par' }, campoHora('Condução do dia', dia.conducao, v => mudar('conducao', v), { tipo: 'duracao' }), campoHora('Martelos', dia.martelos, v => mudar('martelos', v), { tipo: 'duracao' })), painel),
+    folha('Repouso no fim do dia', escolha('Diário ou semanal', opRep, dia.repouso, v => { mudar('repouso', v, true); horasSemanal.hidden = !R.ehSemanal(v); }, { livre: true }), horasSemanal, recRep),
+    folha('Extras', extras, h('div', { class: 'pilha mais' }, Object.values(detalhe))),
+    folha('Notas', campoTexto('Escreva o que quiser', dia.notas, v => mudar('notas', v), { area: true })),
+    h('div', { class: 'acoes' },
+      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => D.ler(data) ? pdfDoDia(D.ler(data)) : avisar('Preencha alguma coisa primeiro.') }, 'PDF deste dia'),
+      D.ler(data) && h('button', { type: 'button', class: 'botao perigo largo', onclick: () => apagarDia(data) }, 'Apagar esta página')));
+  refazer();
+  relogio = refazer;
+}
+async function apagarDia(data) {
+  const copia = D.ler(data);
+  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(data)} sai do celular.`, 'Apagar')) return;
+  D.apagar(data); desenhar();
+  avisar('Página apagada.', () => { D.gravar(copia); desenhar(); }, 'Desfazer');
+}
+
+function painelConducao(dia, ate, semPrimeiro = false) {
+  const p = D.cfg().partida, s = R.saldos(D.todos(), p, ate), sai = [];
+  const c = R.lerDuracao(dia?.conducao);
+  if (dia && c > R.LIMITES.diariaMax) sai.push(h('p', { class: 'recado mal' }, 'Passou das 10 h de condução num dia. Confira no tacógrafo.'));
+  else if (dia && c > R.LIMITES.diaria) sai.push(h('p', { class: 'recado ambar' }, 'Conta como 10 h de condução.'));
+  if (s.semana == null) {
+    sai.push(h('div', { class: 'recado' }, p.data && ate < p.data ? `Este dia é anterior ao ponto de partida (${dataCurta(p.data)}). As horas dele já estão somadas lá.` : 'Para mostrar quantas horas ainda tem, preciso saber o que você já conduziu nesta semana e na anterior.',
+      p.data && ate < p.data ? null : h('button', { type: 'button', class: 'botao cheio largo', onclick: () => ir('ajustes') }, 'Preencher o ponto de partida')));
+    return sai;
+  }
+  sai.push(
+    saldo('Ainda fico com, nesta semana', s.semana, R.LIMITES.semanal, s.limitadoPor === '90' ? 'O limite aqui vem das 90 h em duas semanas.' : `Conduzido: ${R.fmtDuracao(s.atual.total)} de 56:00`),
+    saldo('Ainda fico com, bissemanais', s.bissemanal, R.LIMITES.bissemanal, `Conduzido nas duas semanas: ${R.fmtDuracao(s.anterior.total + s.atual.total)} de 90:00`));
+  if (semPrimeiro) sai.splice(-2, 1);
+  else if (s.limitadoPor === '90') sai.at(-2).querySelector('.barra i').style.transform = `scaleX(${Math.min(1, Math.max(0, 1 - s.semana / R.LIMITES.semanal))})`;
+  if (s.atual.dez != null) sai.push(h('div', { class: 'contador' }, h('span', {}, 'Dias de 10 h nesta semana'), bolas(s.atual.dez, R.LIMITES.dezPorSemana)));
+  if (s.reduzidos != null) sai.push(h('div', { class: 'contador' }, h('span', {}, 'Repousos reduzidos desde o semanal'), bolas(s.reduzidos, R.LIMITES.reduzidos)));
+  if (s.atual.dez > R.LIMITES.dezPorSemana) sai.push(h('p', { class: 'recado mal' }, 'O limite é de 2 dias de 10 h por semana.'));
+  if (s.reduzidos > R.LIMITES.reduzidos) sai.push(h('p', { class: 'recado mal' }, 'O limite é de 3 repousos reduzidos entre dois semanais.'));
+  const faltam = [...s.anterior.semConducao, ...s.atual.semConducao].filter(d => d !== dia?.data);
+  if (faltam.length) sai.push(h('p', { class: 'recado ambar' }, `Falta a condução de ${faltam.map(d => dataCurta(d).slice(0, 5)).join(', ')}. O saldo mostrado está maior do que o real.`));
+  const semRep = s.reduzidos == null ? [] : R.semRepouso(D.todos(), p, dia ? R.somarDias(ate, -1) : ate);
+  if (semRep.length) sai.push(h('p', { class: 'recado ambar' }, `Falta marcar o repouso de ${semRep.map(d => dataCurta(d).slice(0, 5)).join(', ')}.`));
+  return sai;
+}
+
+// ---------- tela: semana ----------
+function linhaDia(iso, d, hoje) {
+  const j = d && R.jornada(d);
+  const trajeto = d && [d.saida, d.chegada].filter(Boolean).join(' → ');
+  const km = d && R.kmTotal(d);
+  const det = d && [d.inicio && `${d.inicio}${j.fim != null ? ` às ${R.instante(j.fim).hora}` : ''}`, km != null && `${milhar(km)} km`, d.matricula, REPOUSO[d.repouso]?.replace(/ \(.*/, '')].filter(Boolean).join(', ');
+  return h('li', {}, h('button', { type: 'button', class: 'dia' + (d ? '' : ' vazio') + (iso === hoje ? ' hoje' : ''), onclick: () => ir('dia/' + iso) },
+    h('span', { class: 'n' }, h('b', {}, +iso.slice(8)), R.SEMANA[R.diaSemana(iso)].slice(0, 3)),
+    h('span', { class: 'q' }, d ? trajeto || 'Página sem local' : 'Sem lançamento'),
+    h('span', { class: 'c' }, d?.conducao || ''),
+    d && h('span', { class: 'd' }, det)));
+}
+function telaSemana(seg) {
+  const dom = R.somarDias(seg, 6), hoje = hojeIso(), dias = D.todos().filter(d => d.data >= seg && d.data <= dom);
+  const p = D.cfg().partida, s = R.saldos(D.todos(), p, dom);
+  topoData(`${dataCurta(seg).slice(0, 5)} a ${dataCurta(dom).slice(0, 5)}`, seg === R.segundaDe(hoje) ? 'esta semana' : 'semana de ' + dom.slice(0, 4), seg, d => ir('semana/' + R.segundaDe(d)), 7);
+  const mes = seg === R.segundaDe(hoje) ? hoje.slice(0, 7) : seg.slice(0, 7);
+  const noites = dias.filter(d => R.noite(d, vizinhos(d.data).depois, R.agoraAbs())?.estado === 'passou').map(d => d.data).sort();
+  const soma = dias.reduce((n, d) => n + (R.lerDuracao(d.conducao) ?? 0), 0);
+  $('#tela').replaceChildren(
+    h('section', { class: 'folha argolas' }, s.semana != null
+      ? [h('p', { class: 'rotulo' }, seg === R.segundaDe(hoje) ? 'Condução que ainda tenho nesta semana' : 'Condução que sobrou nesta semana'), h('p', { class: 'numerao' + (s.semana < 0 ? ' mal' : '') }, R.fmtDuracao(s.semana))]
+      : [h('p', { class: 'rotulo' }, 'Condução lançada nesta semana'), h('p', { class: 'numerao' }, R.fmtDuracao(soma))],
+      h('div', { class: 'pilha mais' }, painelConducao(null, dom, true), s.proxima != null && h('p', { class: 'dica' }, `Na semana seguinte poderá conduzir até ${R.fmtDuracao(s.proxima)}, se não conduzir mais nesta.`))),
+    noites.length ? h('p', { class: 'recado mal' }, `Trabalho noturno acima de 10 h nas 24 h que começaram em ${noites.map(curta).join(', ')}.`) : '',
+    folha('Dias', h('ul', { class: 'dias' }, Array.from({ length: 7 }, (_, i) => { const iso = R.somarDias(seg, i); return linhaDia(iso, D.ler(iso), hoje); }))),
+    folha('Totais lançados', h('div', { class: 'totais' }, h('div', {}, h('span', {}, 'Condução'), h('b', {}, R.fmtDuracao(soma))), h('div', {}, h('span', {}, 'Trabalho'), h('b', {}, R.fmtDuracao(s.atual.trabalho))), h('div', {}, h('span', {}, 'Kms'), h('b', {}, milhar(s.atual.km))))),
+    h('div', { class: 'acoes' },
+      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => pdfPeriodo(dias, `Semana de ${dataCurta(seg)} a ${dataCurta(dom)}`, `diario-semana-${seg}.pdf`) }, 'PDF desta semana'),
+      h('button', { type: 'button', class: 'botao largo', onclick: () => pdfMes(mes) }, `PDF de ${nomeMes(mes)}`)));
+}
+const nomeMes = m => `${R.MESES[+m.slice(5) - 1]} de ${m.slice(0, 4)}`;
+const pdfMes = m => pdfPeriodo(D.todos().filter(d => d.data.startsWith(m)), maiuscula(nomeMes(m)), `diario-${m}.pdf`);
+
+// ---------- tela: procurar ----------
+let busca = '';
+function telaProcurar() {
+  topoSimples('Procurar');
+  const res = h('div', { class: 'pilha' });
+  const listar = () => {
+    const achados = R.procurar(D.todos(), busca), hoje = hojeIso();
+    if (!achados.length) return res.replaceChildren(folha(null, h('p', {}, D.todos().length ? `Nada encontrado para “${busca}”.` : 'Ainda não há dias lançados.'), h('p', { class: 'dica' }, D.todos().length ? 'Tente só uma parte: 03/01, os números da matrícula ou o fim do CMR.' : 'Comece pela página de hoje.')));
+    const meses = Map.groupBy ? Map.groupBy(achados, d => d.data.slice(0, 7)) : achados.reduce((mp, d) => mp.set(d.data.slice(0, 7), [...(mp.get(d.data.slice(0, 7)) ?? []), d]), new Map());
+    res.replaceChildren(...[...meses].map(([m, ds]) => h('section', { class: 'folha' },
+      h('div', { class: 'mes' }, h('h2', {}, maiuscula(nomeMes(m))), h('button', { type: 'button', class: 'botao leve', 'aria-label': `PDF de ${nomeMes(m)}`, onclick: () => pdfMes(m) }, 'PDF do mês')),
+      h('ul', { class: 'dias' }, ds.map(d => linhaDia(d.data, d, hoje))))));
+  };
+  $('#tela').replaceChildren(folha(null, campoTexto('Data, matrícula, reboque, CMR ou local', busca, v => { busca = v; listar(); }, { type: 'search', enterKeyHint: 'search', dica: 'Exemplos: 03/01, janeiro, Burgos' })), res);
+  listar();
+}
+
+// ---------- tela: ajustes ----------
+let instalar = null;
+function telaAjustes() {
+  topoSimples('Ajustes');
+  const cfg = D.cfg(), p = cfg.partida;
+  const mudarP = (k, v) => { D.gravarCfg({ partida: { ...D.cfg().partida, data: D.cfg().partida.data || hojeIso(), [k]: v } }); estado(); if (!inpData.value) inpData.value = D.cfg().partida.data; };
+  const recP = h('p', { class: 'recado', 'aria-live': 'polite' });
+  const estado = () => {
+    const q = D.cfg().partida, falta = [q.semana === '' && 'a condução desta semana', q.anterior === '' && 'a condução da semana anterior', q.dez == null && 'os dias de 10 h', q.reduzidos == null && 'os repousos reduzidos'].filter(Boolean);
+    recP.textContent = falta.length ? `Falta: ${falta.join(', ')}. Se for zero, ponha 0.` : `Pronto. As páginas a partir de ${dataCurta(q.data)} somam em cima disto.`;
+    recP.className = 'recado' + (falta.length ? ' ambar' : '');
+  };
+  const idD = 'c' + ++seq;
+  const inpData = h('input', { id: idD, type: 'date', class: 'txt', value: p.data, onchange: () => { if (R.dataValida(inpData.value)) mudarP('data', inpData.value); } });
+  const dc = diasSemCopia();
+  const arq = h('input', { type: 'file', accept: '.txt,.json,text/plain,application/json', hidden: true, onchange: async () => {
+    const f = arq.files[0]; arq.value = '';
+    if (!f) return;
+    try { const r = D.repor(await f.text()); desenhar(); avisar(`${r.repostos} ${r.repostos === 1 ? 'dia reposto' : 'dias repostos'}, ${r.mantidos} já estavam iguais ou mais novos aqui.`); }
+    catch (e) { avisar(e.message); }
+  } });
+  $('#tela').replaceChildren(
+    folha('Cópia de segurança', h('div', { class: 'pilha' },
+      h('p', { class: 'recado' + (dc > 7 ? ' ambar' : '') }, !D.todos().length ? 'Ainda não há nada para copiar.' : dc === Infinity ? 'Você ainda não fez nenhuma cópia.' : dc <= 0 ? 'Última cópia: hoje.' : `Última cópia: ${dc === 1 ? 'ontem' : `há ${dc} dias`}.`),
+      h('p', { class: 'dica' }, 'Os lançamentos ficam só neste celular. Toque no botão, escolha o Google Drive e confirme em Salvar.'),
+      h('button', { type: 'button', class: 'botao cheio largo', onclick: guardarCopia }, 'Guardar cópia'),
+      h('button', { type: 'button', class: 'botao largo', onclick: () => arq.click() }, 'Repor de uma cópia'), arq)),
+    folha('Ponto de partida', h('div', { class: 'pilha' },
+      h('p', { class: 'dica' }, 'Preencha uma vez, com o que o tacógrafo mostra antes do primeiro dia lançado aqui.'),
+      h('div', { class: 'campo' }, h('label', { htmlFor: idD }, 'Primeiro dia lançado neste app'), inpData),
+      h('p', {}, 'Condução já feita antes desse dia:'),
+      h('div', { class: 'par' }, campoHora('Nesta semana', p.semana, v => mudarP('semana', v), { tipo: 'duracao' }), campoHora('Semana anterior', p.anterior, v => mudarP('anterior', v), { tipo: 'duracao' })),
+      escolha('Dias de 10 h já usados nesta semana', [[0, '0'], [1, '1'], [2, '2']], p.dez, v => mudarP('dez', v)),
+      escolha('Repousos reduzidos desde o último semanal', [[0, '0'], [1, '1'], [2, '2'], [3, '3']], p.reduzidos, v => mudarP('reduzidos', v)), recP)),
+    folha('Aparência e nome', h('div', { class: 'pilha' },
+      campoTexto('Seu nome, para sair no PDF', cfg.nome, v => D.gravarCfg({ nome: v })),
+      escolha('Tela', [['auto', 'Igual ao celular'], ['claro', 'Clara'], ['escuro', 'Escura']], cfg.tema, v => { D.gravarCfg({ tema: v }); aplicarTema(); }))),
+    folha('Sobre', h('div', { class: 'pilha' },
+      instalar && h('button', { type: 'button', class: 'botao cheio largo', onclick: async () => { instalar.prompt(); await instalar.userChoice; instalar = null; desenhar(); } }, 'Instalar no celular'),
+      h('p', { class: 'dica' }, 'Caderno pessoal de apoio. Na fiscalização vale o tacógrafo. Use sempre a mesma hora (a do caderno), também quando mudar de país.'))));
+  estado();
+}
+
+// ---------- navegação ----------
+const ABAS = [['dia', 'Dia', 'hoje'], ['semana', 'Semana', 'semana'], ['procurar', 'Procurar', 'procurar'], ['ajustes', 'Ajustes', 'ajustes']];
+let relogio = null;
+const ir = r => { location.hash = '#/' + r; };
+/** De madrugada, com a jornada de ontem por fechar, abre a página de ontem. */
+function paginaInicial() {
+  const hoje = hojeIso(), ontem = D.ler(R.somarDias(hoje, -1));
+  if (ontem && !D.ler(hoje)) { const j = R.jornada(ontem); if (j.inicio != null && j.fim == null && R.agoraAbs() < j.fimJanela) return ontem.data; }
+  return hoje;
+}
+function desenhar(eventoDeRota) {
+  const [, aba = '', arg] = location.hash.split('/');
+  relogio = null; aberto = null;
+  document.body.classList.remove('digitando');
+  if (aba === 'semana') telaSemana(R.dataValida(arg) ? R.segundaDe(arg) : R.segundaDe(hojeIso()));
+  else if (aba === 'procurar') telaProcurar();
+  else if (aba === 'ajustes') telaAjustes();
+  else telaDia(R.dataValida(arg) ? arg : paginaInicial());
+  const atual = ABAS.some(a => a[0] === aba) ? aba : 'dia';
+  $('#abas').replaceChildren(...ABAS.map(([r, n, i]) => h('a', { href: '#/' + r, 'aria-current': r === atual ? 'page' : null }, icone(i), n)));
+  if (eventoDeRota) scrollTo(0, 0);
+}
+function aplicarTema() {
+  const t = D.cfg().tema;
+  document.documentElement.dataset.tema = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'escuro' : 'claro') : t;
+}
+
+D.carregar();
+aplicarTema();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
+addEventListener('hashchange', () => desenhar(true));
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalar = e; if (location.hash.startsWith('#/ajustes')) desenhar(); });
+// Com o teclado aberto, as abas saem da frente. Só voltam depois do toque acabar:
+// se voltassem logo, apareceriam debaixo do dedo e o toque perdia-se.
+let voltaAbas;
+addEventListener('focusin', e => { if (celular && e.target.matches('input.txt, textarea')) { clearTimeout(voltaAbas); document.body.classList.add('digitando'); } });
+addEventListener('focusout', () => { clearTimeout(voltaAbas); voltaAbas = setTimeout(() => document.body.classList.remove('digitando'), 350); });
+let visto = hojeIso();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  const antes = aberto?.alterado ?? 0, data = aberto?.data;
+  D.carregar();
+  if (visto !== hojeIso() || (data && (D.ler(data)?.alterado ?? 0) !== antes)) { visto = hojeIso(); desenhar(); } else relogio?.();
+});
+setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
+desenhar();
+if (diasSemCopia() > 7 && D.todos().length >= 3) avisar('Faz tempo que você não guarda uma cópia.', () => ir('ajustes'), 'Ver');
+navigator.storage?.persist?.();
+
+if ('serviceWorker' in navigator) {
+  const tinha = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const pronta = w => avisar('Há uma versão nova do app.', () => w.postMessage('atualizar'), 'Atualizar', true);
+    if (reg.waiting && tinha) pronta(reg.waiting);
+    reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed' && tinha) pronta(w); }); });
+  }).catch(e => console.error('Sem modo offline:', e));
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (tinha) location.reload(); });
+}
