@@ -29,6 +29,12 @@ export function completar(texto) {
   return pad(+d.slice(0, -2)) + ':' + d.slice(-2);
 }
 
+/** O mesmo para a condução e os martelos de um dia: "30" são 30 minutos, porque 30 horas não cabem num dia. */
+export function completarDia(texto) {
+  const d = String(texto ?? '').replace(/\D/g, '');
+  return d.length === 2 && +d > 15 && +d < 60 ? '00:' + d : completar(texto);
+}
+
 /** "6:29" → 389. Vazio ou inválido → null. */
 export function lerDuracao(texto) {
   const m = /^(\d{1,3}):(\d{2})$/.exec(String(texto ?? '').trim());
@@ -163,11 +169,44 @@ export const conducaoDe = d => maior(lerDuracao(d.conducao), lerDuracao(prova(d)
 /** Condução + martelos. null = nada lançado. */
 export const tempoTrabalho = d => maior(totalDe(d), totalDe(prova(d)));
 
+const hm = n => pad(Math.floor(n / 60)) + ':' + pad(n % 60);
+
+// ---------- contagem ao vivo ----------
+// O app não ouve o tacógrafo. Com a jornada aberta, conta tudo como trabalho desde o início, menos as pausas marcadas
+// ("pausas": [[início, fim ou null], …] em minutos UTC). Quando a condução e os martelos são escritos, ou vêm do cartão,
+// "acerto" guarda a que minuto esses totais estavam certos, e a contagem segue daí.
+
+/** Desde quando está em pausa, ou null. */
+export const pausaAberta = dia => { const u = dia.pausas?.at(-1); return u && u[1] == null ? u[0] : null; };
+export const pausasEntre = (dia, de, ate) => (dia.pausas ?? []).reduce((n, [a, b]) => n + Math.max(0, Math.min(b ?? ate, ate) - Math.max(a, de)), 0);
+const correndo = (j, agora) => j.inicio != null && j.fim == null && agora >= j.inicio && agora < j.fimJanela;
+
+/** Condução + martelos até este minuto, pelo que se sabe. null = a jornada não está em curso. */
+export function trabalhoAoVivo(dia, agora) {
+  const j = jornada(dia);
+  if (!correndo(j, agora)) return null;
+  // só com os dois escritos: com a condução sozinha, faltariam os martelos e a conta sairia folgada
+  const escrito = tempoTrabalho(dia), certo = lerDuracao(dia.conducao) != null && lerDuracao(dia.martelos) != null && dia.acerto >= j.inicio && dia.acerto <= agora, de = certo ? dia.acerto : j.inicio;
+  return Math.max(escrito ?? 0, (certo ? escrito : 0) + Math.max(0, agora - de) - pausasEntre(dia, de, agora));
+}
+/** A página da jornada em curso com o trabalho contado até este minuto. As outras ficam como estão. */
+export function aoVivo(dia, agora) {
+  const t = trabalhoAoVivo(dia, agora);
+  return t == null ? dia : { ...dia, martelos: hm(t - (conducaoDe(dia) ?? 0)) };
+}
+/** Uma jornada aberta que está em pausa há 7 h ou mais já acabou, quando a pausa começou. */
+export function fimPelaPausa(dias, agora) {
+  const u = dias.filter(d => jornada(d).inicio != null && jornada(d).inicio <= agora).sort(porId).at(-1), p = u && !u.fim ? pausaAberta(u) : null;
+  return p != null && p >= jornada(u).inicio && agora - p >= 420 ? { id: idDe(u), fim: instante(p).hora } : null;
+}
+/** Do resultado de aindaPosso, o limite que manda no trabalho todo, e não só na condução. */
+export const limiteDoTrabalho = p => p.limites.find(l => !['dia', 'semana', 'bissemanal'].includes(l.tipo));
+
 /** A página como entra nas contas: nunca com menos trabalho nem com horas mais folgadas do que o cartão mostra. */
 export function paraContas(d) {
   const c = prova(d), r = { ...d }, cond = conducaoDe(d), total = tempoTrabalho(d), perto = 180;
-  if (cond != null && cond !== lerDuracao(d.conducao)) r.conducao = pad(Math.floor(cond / 60)) + ':' + pad(cond % 60);
-  if (total != null && total !== totalDe(d)) { const m = total - (cond ?? 0); r.martelos = pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+  if (cond != null && cond !== lerDuracao(d.conducao)) r.conducao = hm(cond);
+  if (total != null && total !== totalDe(d)) r.martelos = hm(total - (cond ?? 0));
   const ini = lerHora(d.inicio), ini2 = lerHora(c.inicio);
   if (ini != null && ini2 < ini && ini2 != null && ini - ini2 <= perto) r.inicio = c.inicio;
   if (lerHora(d.fim) != null && lerHora(c.fim) != null) { const a = jornada(r).fim, b = jornada({ ...r, fim: c.fim }).fim; if (b > a && b - a <= perto) r.fim = c.fim; }

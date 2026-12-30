@@ -1,6 +1,6 @@
 // Guarda o aplicativo no telemóvel para abrir sem internet. Os lançamentos não passam por aqui.
-const VERSAO = 'diario-7';
-const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'regras.js', 'dados.js', 'cartao.js', 'zip.js', 'fotos.js', 'pdf.js', 'manifest.webmanifest', 'icones/192.png', 'icones/512.png', 'icones/mascara-512.png'];
+const VERSAO = 'diario-8';
+const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'regras.js', 'dados.js', 'cartao.js', 'zip.js', 'fotos.js', 'nuvem.js', 'pdf.js', 'manifest.webmanifest', 'icones/192.png', 'icones/512.png', 'icones/mascara-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(
   caches.open(VERSAO).then(c => c.addAll(ARQUIVOS.map(a => new Request(a, { cache: 'reload' }))))));

@@ -1,4 +1,4 @@
-// Guarda tudo só neste celular (localStorage). Uma chave por página: uma estragada não leva as outras.
+// Guarda tudo neste celular (localStorage). O envio para o Drive é à parte, em nuvem.js. Uma chave por página: uma estragada não leva as outras.
 import { dataValida, paginaNova, lerDuracao, idDe } from './regras.js';
 
 const PRE = 'diario-bordo:';
@@ -31,6 +31,12 @@ export function limparDia(bruto) {
   if (bruto.doCartao && typeof bruto.doCartao === 'object') d.doCartao = Object.fromEntries(Object.entries(bruto.doCartao).filter(([k]) => k !== 'doCartao' && Object.hasOwn(d, k)).map(([k, v]) => [k, k === 'condutores' ? v : texto(v)]));
   // o que o cartão mostra, mesmo quando na página ficou outra coisa escrita à mão
   if (bruto.provado && typeof bruto.provado === 'object') d.provado = Object.fromEntries(['inicio', 'fim', 'conducao', 'martelos'].filter(k => texto(bruto.provado[k])).map(k => [k, texto(bruto.provado[k])]));
+  // contagem ao vivo: só a última pausa pode estar aberta
+  if (Array.isArray(bruto.pausas)) {
+    const n = Number.isFinite, l = bruto.pausas.slice(-60).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] > x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
+    if (l.length) d.pausas = l;
+  }
+  if (Number.isFinite(bruto.acerto)) d.acerto = bruto.acerto;
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;
 }
@@ -43,6 +49,19 @@ function limparCfg(b) {
     partida: { data: dataValida(p.data) ? p.data : '', semana: dur(p.semana), anterior: dur(p.anterior), dez: inteiro(p.dez, 2), reduzidos: inteiro(p.reduzidos, 3) },
   };
 }
+
+let mudou = () => {};
+/** Chamado sempre que algo fica guardado: é assim que o envio para o Drive sabe que há novidade. */
+export const quandoMudar = f => { mudou = f; };
+
+// Páginas apagadas: ficam anotadas até o Drive saber, senão voltavam de lá ao trocar de celular.
+const chaveFora = id => PRE + 'apagada:' + id;
+export function apagadas() {
+  const l = [];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(chaveFora(''))) { const d = lerChave(k); if (d && Number.isFinite(d.alterado)) l.push({ ...d, id: k.slice(chaveFora('').length), apagada: true }); } }
+  return l;
+}
+export function esquecerApagada(id, alterado) { if (!(lerChave(chaveFora(id))?.alterado > alterado)) localStorage.removeItem(chaveFora(id)); }
 
 function lerChave(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
 
@@ -63,11 +82,22 @@ export const cfg = () => cfgMem;
 
 /** Lança erro se o telemóvel recusar; quem chama mostra o aviso. "mesmaData" = mudança interna, que não conta como mexida. */
 export function gravar(d, mesmaData = false) {
-  if (!mesmaData) d.alterado = Date.now();
-  localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
-  dias.set(idDe(d), d);
+  const id = idDe(d);
+  // sempre para a frente, mesmo que o relógio do celular ande para trás: no Drive fica a versão mais nova
+  if (!mesmaData) d.alterado = Math.max(Date.now(), (dias.get(id)?.alterado ?? 0) + 1, (lerChave(chaveFora(id))?.alterado ?? 0) + 1);
+  localStorage.setItem(chave(id), JSON.stringify(d));
+  localStorage.removeItem(chaveFora(id));
+  dias.set(id, d);
+  mudou();
 }
-export function apagar(id) { localStorage.removeItem(chave(id)); dias.delete(id); }
+export function apagar(id) {
+  const d = dias.get(id);
+  localStorage.removeItem(chave(id)); dias.delete(id);
+  try { if (d) localStorage.setItem(chaveFora(id), JSON.stringify({ ...d, alterado: Math.max(Date.now(), d.alterado + 1) })); } catch (e) { console.error(e); }
+  mudou();
+}
+/** Tira daqui uma página que já foi apagada no Drive. */
+export function tirar(id) { localStorage.removeItem(chave(id)); dias.delete(id); }
 
 // Blocos de trabalho do último cartão lido, em minutos UTC: { de, ate, t: [[início, fim], …] }.
 function prepararCartao(c) {
@@ -80,10 +110,12 @@ export function gravarCartao(c) {
   const limpo = prepararCartao(c);
   if (limpo) localStorage.setItem(PRE + 'cartao', JSON.stringify(limpo)); else localStorage.removeItem(PRE + 'cartao');
   cartaoMem = limpo;
+  mudou();
 }
 export function gravarCfg(novo) {
   cfgMem = { ...cfgMem, ...novo };
   localStorage.setItem(PRE + 'cfg', JSON.stringify(cfgMem));
+  mudou();
 }
 
 export function exportar() {
@@ -108,6 +140,7 @@ export function repor(conteudo) {
       if (meu && !d.cmrs.some(x => x !== c && x.id === meu.id)) c.id = meu.id;
     }
     localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
+    localStorage.removeItem(chaveFora(idDe(d)));
     dias.set(idDe(d), d);
     r.repostos++;
   }
@@ -119,5 +152,6 @@ export function repor(conteudo) {
   try { k = prepararCartao(typeof b.cartao === 'string' ? JSON.parse(b.cartao) : b.cartao); } catch { /* cópia sem cartão que se leia */ }
   if (k && (!cartaoMem || k.ate > cartaoMem.ate)) gravarCartao(k);
   r.cartao = !!cartaoMem;
+  mudou();
   return r;
 }

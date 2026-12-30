@@ -207,6 +207,12 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const provado = { ...d.provado };
     for (const k of PROVA) if (v[k] !== '' && !(antigo && provado[k])) provado[k] = v[k];
     const outraProva = PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
+    // jornada ainda aberta: a contagem ao vivo segue do último trabalho que o cartão mostra, em pausa se ele já mostra repouso
+    if (j === ultima && !fechada && !d.fim && !(d.acerto >= j.ate)) {
+      d.acerto = j.ate; mudou = true;
+      const depois = (d.pausas ?? []).filter(x => (x[1] ?? Infinity) > j.ate);
+      if (!j.aberta && !depois.length && ate > j.ate) d.pausas = [...(d.pausas ?? []), [j.ate, null]];
+    }
     if (!mudou && !outraProva) continue;
     d.doCartao = dc; d.provado = provado;
     mudadas.set(id, d);
