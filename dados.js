@@ -1,5 +1,5 @@
 // Guarda tudo só neste celular (localStorage). Uma chave por página: uma estragada não leva as outras.
-import { dataValida, paginaNova, lerDuracao, idDe, lisboa } from './regras.js';
+import { dataValida, paginaNova, lerDuracao, idDe } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
@@ -70,13 +70,13 @@ export function apagar(id) { localStorage.removeItem(chave(id)); dias.delete(id)
 function prepararCartao(c) {
   const n = Number.isFinite;
   if (!c || !n(c.de) || !n(c.ate) || !Array.isArray(c.t)) return null;
-  return { bruto: c, de: lisboa(c.de), ate: lisboa(c.ate), t: c.t.filter(x => Array.isArray(x) && n(x[0]) && n(x[1]) && x[1] > x[0]).map(([a, b]) => [lisboa(a), lisboa(b)]) };
+  return { de: c.de, ate: c.ate, t: c.t.slice(-20000).filter(x => Array.isArray(x) && n(x[0]) && n(x[1]) && x[1] > x[0]).map(([a, b]) => [a, b]) };
 }
-/** Na hora de Portugal, pronto para as contas. */
 export const cartao = () => cartaoMem;
 export function gravarCartao(c) {
-  if (c) localStorage.setItem(PRE + 'cartao', JSON.stringify(c)); else localStorage.removeItem(PRE + 'cartao');
-  cartaoMem = prepararCartao(c);
+  const limpo = prepararCartao(c);
+  if (limpo) localStorage.setItem(PRE + 'cartao', JSON.stringify(limpo)); else localStorage.removeItem(PRE + 'cartao');
+  cartaoMem = limpo;
 }
 export function gravarCfg(novo) {
   cfgMem = { ...cfgMem, ...novo };
@@ -85,7 +85,7 @@ export function gravarCfg(novo) {
 
 export function exportar() {
   const lista = todos().sort((a, b) => idDe(a) < idDe(b) ? -1 : 1);
-  return JSON.stringify({ app: 'diario-de-bordo', versao: 1, feitaEm: new Date().toISOString(), cfg: cfgMem, dias: lista }, null, 1);
+  return JSON.stringify({ app: 'diario-de-bordo', versao: 1, feitaEm: new Date().toISOString(), cfg: cfgMem, dias: lista, cartao: cartaoMem && JSON.stringify(cartaoMem) }, null, 1);
 }
 
 /** Repõe uma cópia sem perder nada: em cada dia fica a versão mexida por último. */
@@ -93,7 +93,7 @@ export function repor(conteudo) {
   let b;
   try { b = JSON.parse(conteudo.replace(/^\uFEFF/, '')); } catch { throw new Error('Este arquivo não é uma cópia do Diário de Bordo.'); }
   if (b?.app !== 'diario-de-bordo' || !Array.isArray(b.dias)) throw new Error('Este arquivo não é uma cópia do Diário de Bordo.');
-  const r = { repostos: 0, mantidos: 0, recusados: 0 };
+  const r = { repostos: 0, mantidos: 0, recusados: 0, cartao: false };
   for (const bruto of b.dias) {
     const d = limparDia(bruto);
     if (!d) { r.recusados++; continue; }
@@ -106,5 +106,10 @@ export function repor(conteudo) {
   const c = limparCfg(b.cfg);
   if (!cfgMem.partida.data && c.partida.data) gravarCfg({ partida: c.partida });
   if (!cfgMem.nome && c.nome) gravarCfg({ nome: c.nome });
+  // sem os blocos do cartão, as contas da noite ficariam folgadas demais
+  let k = null;
+  try { k = prepararCartao(typeof b.cartao === 'string' ? JSON.parse(b.cartao) : b.cartao); } catch { /* cópia sem cartão que se leia */ }
+  if (k && (!cartaoMem || k.ate > cartaoMem.ate)) gravarCartao(k);
+  r.cartao = !!cartaoMem;
   return r;
 }

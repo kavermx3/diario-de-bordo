@@ -13,13 +13,13 @@ const minutos = s => Math.floor(s / 60);
 const NACOES = { 1: 'Áustria', 2: 'Albânia', 3: 'Andorra', 6: 'Bélgica', 7: 'Bulgária', 10: 'Suíça', 12: 'República Checa', 13: 'Alemanha', 14: 'Dinamarca', 15: 'Espanha', 16: 'Estónia', 17: 'França', 18: 'Finlândia', 19: 'Liechtenstein', 21: 'Reino Unido', 23: 'Grécia', 24: 'Hungria', 25: 'Croácia', 26: 'Itália', 27: 'Irlanda', 30: 'Luxemburgo', 31: 'Lituânia', 32: 'Letónia', 34: 'Mónaco', 37: 'Noruega', 38: 'Países Baixos', 39: 'Portugal', 40: 'Polónia', 41: 'Roménia', 44: 'Suécia', 45: 'Eslováquia', 46: 'Eslovénia' };
 
 function blocos(b) {
-  const f = new Map();
+  const f = { 1: new Map(), 2: new Map() }; // por geração
   let i = 0;
   while (i + 5 <= b.length) {
     const id = u16(b, i), tipo = b[i + 2], n = u16(b, i + 3);
     if (i + 5 + n > b.length) break;
-    // 0 = dados da 1.ª geração, 2 = da 2.ª; 1 e 3 são assinaturas. Fica a geração mais nova.
-    if (tipo === 2 || (tipo === 0 && !f.has(id))) f.set(id, { g2: tipo === 2, d: b.subarray(i + 5, i + 5 + n) });
+    // 0 = dados da 1.ª geração, 2 = da 2.ª; 1 e 3 são assinaturas
+    if (tipo === 2 || tipo === 0) f[tipo === 2 ? 2 : 1].set(id, { g2: tipo === 2, d: b.subarray(i + 5, i + 5 + n) });
     i += 5 + n;
   }
   return f;
@@ -31,9 +31,11 @@ function atividades(d) {
   let p = u16(d, 0);
   const fim = u16(d, 2), byte = k => d[4 + (k % tam)], par = k => byte(k) << 8 | byte(k + 1);
   if (tam < 14 || p >= tam || fim >= tam) throw new Error('vazio');
-  for (let voltas = 0; voltas < 1000; voltas++) {
+  // tem de chegar ao registro mais novo sem passar duas vezes pelo mesmo sítio: se não chega, faltam dias e as contas sairiam folgadas
+  for (let andou = 0; ;) {
     const n = par(p + 2), dia = minutos(par(p + 4) * 65536 + par(p + 6));
-    if (n < 12 || n > 2892) break;
+    andou += n;
+    if (n < 14 || n % 2 || n > 2892 || andou > tam) throw new Error('incompleto');
     const l = [];
     for (let k = 12; k + 1 < n; k += 2) {
       const v = par(p + k), fora = v >> 13 & 1, dupla = v >> 14 & 1;
@@ -75,11 +77,17 @@ function locais({ g2, d }) {
 /** Lança erro com uma frase para mostrar quando o arquivo não serve. */
 export function lerCartao(conteudo) {
   const f = blocos(new Uint8Array(conteudo));
-  if (!f.has(0x0504)) throw new Error('Este arquivo não é de um cartão de condutor.');
-  let atos;
-  try { atos = atividades(f.get(0x0504).d); } catch { atos = []; }
-  if (!atos.length) throw new Error('O arquivo do cartão não tem atividades.');
-  return { atos, veiculos: f.has(0x0505) ? veiculos(f.get(0x0505)) : [], locais: f.has(0x0506) ? locais(f.get(0x0506)) : [] };
+  if (![1, 2].some(g => f[g].has(0x0504))) throw new Error('Este arquivo não é de um cartão de condutor.');
+  // um tacógrafo antigo só escreve na parte da 1.ª geração: vale a parte que tiver o dado mais novo
+  let atos = [], qual = 2, incompleto = false;
+  for (const g of [2, 1]) {
+    if (!f[g].has(0x0504)) continue;
+    try { const a = atividades(f[g].get(0x0504).d); if (a.length && (!atos.length || a.at(-1).de > atos.at(-1).de)) { atos = a; qual = g; } }
+    catch (e) { incompleto ||= e.message === 'incompleto'; }
+  }
+  if (!atos.length) throw new Error(incompleto ? 'O arquivo do cartão está incompleto. Leia o cartão outra vez.' : 'O arquivo do cartão não tem atividades.');
+  const parte = id => f[qual].get(id) ?? f[3 - qual].get(id), vs = parte(0x0505), ls = parte(0x0506);
+  return { atos, veiculos: vs ? veiculos(vs) : [], locais: ls ? locais(ls) : [] };
 }
 
 /** Junta as atividades em jornadas, separadas por 7 h ou mais sem trabalho (um repouso de 8:53 ainda separa; as 3 h do 3 + 9, não). */
@@ -98,7 +106,7 @@ export function jornadas({ atos, veiculos: vs, locais: ls }) {
     const emDupla = j.atos.reduce((n, x) => n + (x.dupla && x.ate != null ? x.ate - x.de : 0), 0);
     j.condutores = emDupla > (j.conducao + j.martelos + j.disponivel) / 2 ? 2 : 1;
     j.repouso = i + 1 < js.length ? js[i + 1].de - j.ate : null;
-    j.matriculas = [...new Set(vs.filter(v => v.de < j.ate && (v.ate ?? v.de) > j.de).map(v => v.mat))].filter(Boolean);
+    j.matriculas = [...new Set(vs.filter((v, k) => v.de < j.ate && (v.ate ?? vs[k + 1]?.de ?? Infinity) > j.de).map(v => v.mat))].filter(Boolean);
     // país e contador que o condutor confirmou ao começar e ao acabar o dia
     const ini = ls.find(l => !l.fim && l.t > (js[i - 1]?.ate ?? 0) && l.t >= j.de - 180 && l.t <= j.de + 60);
     const fim = ls.filter(l => l.fim && l.t >= j.ate - 60 && l.t < (js[i + 1]?.de ?? Infinity)).at(-1);
@@ -129,33 +137,37 @@ function repousoDe(j) {
 /**
  * Passa o cartão para as páginas. Não grava nada: devolve o que há para gravar.
  * Só preenche o que está vazio ou o que já tinha vindo do cartão. O que foi escrito à mão fica.
- * lido e agora em minutos UTC.
+ * lido e agora em minutos UTC. "atual" = os blocos do último cartão trazido: um arquivo mais antigo só preenche vazios.
  */
-export function trazer(leitura, { dias, partida, lido, agora }) {
+export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
   const js = jornadas(leitura);
   if (!js.length) throw new Error('O arquivo do cartão não tem jornadas.');
-  const data = j => R.instante(R.lisboa(j.de)).data, primeira = data(js[0]);
+  const data = j => R.instante(j.de).data, primeira = data(js[0]);
   const ultima = js.at(-1), fresco = agora - lido <= 3 * 1440;
+  const fimAtos = leitura.atos.at(-1), ate = fimAtos.ate ?? (fimAtos.a === REP ? Math.max(lido, fimAtos.de) : fimAtos.de), antigo = !!atual && ate < atual.ate;
   const desde = partida.data || R.somarDias(R.segundaDe(data(ultima)), -7);
   const mapa = new Map(dias.map(d => [R.idDe(d), d])), mudadas = new Map(), usados = new Set();
   const r = { novas: 0, completadas: 0, diferentes: 0 };
   for (const j of js) {
     const dia = data(j);
     if (dia < desde) continue;
-    const hora = R.instante(R.lisboa(j.de)).hora;
-    const id = [dia, dia + '_2'].find(i => { const d = mapa.get(i); return !usados.has(i) && (!d?.inicio || Math.abs(R.lerHora(d.inicio) - R.lerHora(hora)) <= 180); });
+    const hora = R.instante(j.de).hora, fechada = !j.aberta && (j.repouso != null || lido - j.ate >= 420);
+    if (antigo && !fechada) continue; // nessa altura a jornada ia a meio: já há dados mais novos
+    // a 2.ª página do dia só serve se a 1.ª já for de uma jornada que acabou antes desta: senão seria a mesma jornada, contada duas vezes
+    const p1 = mapa.get(dia), p2 = mapa.get(dia + '_2'), cabe = d => !d?.inicio || Math.abs(R.lerHora(d.inicio) - R.lerHora(hora)) <= 180, fim1 = p1 ? R.jornada(p1).fim : null;
+    const id = !usados.has(dia) && cabe(p1) ? dia : !usados.has(dia + '_2') && cabe(p2) && (usados.has(dia) || p2?.inicio || (fim1 != null && fim1 <= j.de)) ? dia + '_2' : null;
     if (!id) { r.diferentes++; continue; }
     usados.add(id);
-    const fechada = !j.aberta && (j.repouso != null || lido - j.ate >= 420), rep = repousoDe(j);
+    const rep = repousoDe(j);
     const v = {
-      inicio: hora, fim: fechada ? R.instante(R.lisboa(j.ate)).hora : '', conducao: hm(j.conducao), martelos: hm(j.martelos),
+      inicio: hora, fim: fechada ? R.instante(j.ate).hora : '', conducao: hm(j.conducao), martelos: hm(j.martelos),
       matricula: j.matriculas.length === 1 ? j.matriculas[0] : '', kmSaida: j.km0 == null ? '' : String(j.km0), kmChegada: fechada && j.km1 != null ? String(j.km1) : '',
       saida: j.paisDe, chegada: fechada ? j.paisAte : '', repouso: rep, semanalHoras: rep[0] === 's' ? hm(j.repouso) : '',
     };
     const velha = mapa.get(id), d = structuredClone(velha ?? R.paginaNova(id, [])), dc = { ...d.doCartao };
     let mudou = !velha;
     for (const [k, novo] of Object.entries(v)) {
-      if (novo === '' || (d[k] !== '' && d[k] !== dc[k])) continue;
+      if (novo === '' || (d[k] !== '' && (antigo || d[k] !== dc[k]))) continue;
       if (d[k] !== novo) { d[k] = novo; mudou = true; }
       dc[k] = novo;
     }
@@ -168,15 +180,15 @@ export function trazer(leitura, { dias, partida, lido, agora }) {
   // Ponto de partida: só se faltar, se o cartão for recente e se ele cobrir a semana de trás.
   const semAntes = R.somarDias(desde, -7);
   let novaPartida = null;
-  if (!partida.data && fresco && primeira < semAntes) {
+  if (!partida.data && !antigo && fresco && primeira < semAntes) {
     const antes = js.filter(j => data(j) < desde);
     let red = 0;
     for (const j of [...antes].reverse()) { const x = repousoDe(j); if (x[0] === 's') break; if (x === 'd9') red++; }
     novaPartida = { data: desde, semana: '00:00', anterior: hm(antes.filter(j => data(j) >= semAntes).reduce((n, j) => n + j.conducao, 0)), dez: 0, reduzidos: Math.min(3, red) };
   }
-  const ate = leitura.atos.at(-1).ate ?? (leitura.atos.at(-1).a === REP ? Math.max(lido, leitura.atos.at(-1).de) : leitura.atos.at(-1).de), corte = ate - 60 * 1440;
+  const corte = ate - 60 * 1440;
   const cartao = { de: Math.max(corte, leitura.atos[0].de), ate, t: leitura.atos.filter(x => x.a >= TRAB && x.ate != null && x.ate > corte).map(x => [x.de, x.ate]) };
-  return { ...r, paginas: [...mudadas.values()], partida: novaPartida, cartao, desde, fresco, ultima: R.lisboa(ultima.ate) };
+  return { ...r, paginas: [...mudadas.values()], partida: novaPartida, cartao: antigo ? null : cartao, antigo, desde, fresco, ultima: ultima.ate };
 }
 
 /** Quando o cartão foi lido, em minutos UTC. O nome de costume é C_AAAAMMDD_HHMM_…; sem ele, vale a data do arquivo. */

@@ -127,6 +127,14 @@ input.txt::placeholder { color: var(--tinta-2); font-weight: 400; opacity: .75; 
 .numerao.mal { color: var(--verm); }
 .numerao.frase { font-size: 24px; letter-spacing: 0; line-height: 1.2; }
 
+/* fotos dos CMR */
+.fotos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fotos button { border: 1px solid var(--borda-campo); border-radius: var(--r-campo); background: var(--campo); padding: 0; overflow: hidden; display: grid; }
+.fotos img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: block; }
+.fotos span { font-size: 13px; padding: 5px 4px; }
+dialog.foto { width: min(640px, calc(100vw - 16px)); padding: 12px; max-width: none; max-height: calc(100dvh - 16px); }
+dialog.foto img { width: 100%; height: auto; display: block; border-radius: var(--r-campo); margin-bottom: 8px; }
+
 /* listas de dias */
 .dias { list-style: none; margin: 0; padding: 0; }
 .dias li + li { border-top: 1px solid var(--linha); }
@@ -153,7 +161,9 @@ input.txt::placeholder { color: var(--tinta-2); font-weight: 400; opacity: .75; 
 body.digitando #abas { display: none; }
 
 #aviso { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 9; max-width: 500px; margin: 0 auto; display: grid; gap: 8px; pointer-events: none; }
-#aviso > div { pointer-events: auto; background: var(--tinta); color: var(--folha); border-radius: 14px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; box-shadow: 0 6px 24px rgb(0 0 0 / .3); }
+#aviso > div { pointer-events: auto; background: var(--tinta); color: var(--folha); border-radius: 14px; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 12px; box-shadow: 0 6px 24px rgb(0 0 0 / .3); }
+#aviso span { flex: 1 1 170px; }
+#aviso div:has(button + button) span { flex-basis: 100%; }
 #aviso button { background: none; border: 0; font-weight: 700; min-height: 44px; padding: 0 8px; text-decoration: underline; }
 dialog { border: 0; border-radius: var(--r-folha); padding: 22px; max-width: min(420px, calc(100vw - 32px)); background: var(--folha); color: var(--tinta); }
 dialog::backdrop { background: rgb(0 0 0 / .55); }

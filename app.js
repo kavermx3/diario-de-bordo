@@ -1,5 +1,6 @@
 import * as R from './regras.js';
 import * as D from './dados.js';
+import * as F from './fotos.js';
 import { lerCartao, trazer, lidoEm } from './cartao.js';
 import { pdfDia, pdfTabela, dataLonga, dataCurta, REPOUSO } from './pdf.js';
 
@@ -38,7 +39,8 @@ const milhar = n => String(n).replace(/\B(?=(\d{3})+$)/g, '.');
 const hojeIso = () => R.instante(R.agoraAbs()).data;
 
 function avisar(texto, acao, rotulo, fixo) {
-  const cx = h('div', {}, h('span', {}, texto), acao && h('button', { type: 'button', onclick: () => { cx.remove(); acao(); } }, rotulo));
+  const cx = h('div', {}, h('span', {}, texto), acao && h('button', { type: 'button', onclick: () => { cx.remove(); acao(); } }, rotulo),
+    fixo && acao && rotulo !== 'Entendi' && h('button', { type: 'button', onclick: () => cx.remove() }, 'Fechar'));
   $('#aviso').replaceChildren(cx);
   if (!fixo) setTimeout(() => cx.remove(), acao ? 9000 : 4000);
 }
@@ -135,6 +137,59 @@ const diasSemCopia = () => {
   return u ? R.numDia(hojeIso()) - R.numDia(u) : Infinity;
 };
 
+// ---------- fotos dos CMR ----------
+let enderecos = []; // endereços temporários das imagens na tela
+const imagem = f => { const u = URL.createObjectURL(f.arquivo); enderecos.push(u); return u; };
+const nomeFoto = f => F.nome(f, D.ler(f.pagina)?.cmrs[f.cmr]?.numero);
+const quandoFoto = f => { const q = R.instante(f.feita); return `${curta(q.data)} às ${q.hora}`; };
+
+function tirarFoto(id, dia, cmr, camera) {
+  const arq = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    const f = arq.files[0]; arq.remove();
+    if (!f) return;
+    avisar('Guardando a foto…', null, null, true);
+    try {
+      if (!D.ler(id)) D.gravar(dia); // a foto precisa de uma página
+      const nova = await F.juntar(id, cmr, f);
+      desenhar();
+      avisar('Foto guardada neste celular.', () => enviarFotos([nova]), 'Enviar para o Drive');
+    } catch (e) { console.error(e); avisar(e.name === 'QuotaExceededError' ? 'Não há espaço no celular para guardar a foto.' : e.message || 'Não consegui guardar a foto.', () => {}, 'Entendi', true); }
+  } });
+  if (camera) arq.setAttribute('capture', 'environment');
+  document.body.append(arq); arq.click();
+}
+/** O Android só aceita 10 arquivos de cada vez. */
+async function enviarFotos(fotos) {
+  const lote = fotos.slice(0, 10), arqs = lote.map(f => new File([f.arquivo], nomeFoto(f), { type: 'image/jpeg' }));
+  try {
+    if (celular && navigator.canShare?.({ files: arqs })) await navigator.share({ files: arqs });
+    else for (const a of arqs) await entregar(a, a.name, a.type);
+    await F.marcarEnviadas(lote);
+  } catch (e) { if (e.name === 'AbortError') return; console.error(e); return avisar('Não consegui enviar. As fotos continuam guardadas neste celular.', () => {}, 'Entendi', true); }
+  desenhar();
+  const falta = F.todas().filter(f => !f.enviada).length, n = lote.length;
+  avisar(`${n === 1 ? 'Foto entregue' : `${n} fotos entregues`} ao aplicativo que você escolheu.${falta ? ` Falta${falta === 1 ? '' : 'm'} ${falta}.` : ''}`);
+}
+function verFoto(f) {
+  const d = h('dialog', { class: 'foto', onclose: () => d.remove() },
+    h('img', { src: imagem(f), alt: 'Foto do CMR' }), h('p', { class: 'dica' }, `Guardada em ${quandoFoto(f)}. ${f.enviada ? 'Já enviada.' : 'Só neste celular.'}`),
+    h('div', { class: 'acoes' }, h('button', { type: 'button', class: 'botao cheio largo', onclick: () => { d.close(); enviarFotos([f]); } }, 'Enviar para o Drive'),
+      h('button', { type: 'button', class: 'botao largo', onclick: () => d.close() }, 'Fechar'),
+      h('button', { type: 'button', class: 'botao perigo largo', onclick: async () => {
+        d.close();
+        try { await F.apagar([f]); } catch (e) { console.error(e); return avisar('Não consegui apagar a foto.'); }
+        desenhar(); avisar('Foto apagada.', async () => { await F.repor([f]); desenhar(); }, 'Desfazer');
+      } }, 'Apagar foto')));
+  document.body.append(d); d.showModal();
+}
+function fotosDoCmr(id, dia, i) {
+  const fs = F.doCmr(id, i);
+  return h('div', { class: 'pilha' },
+    fs.length ? h('div', { class: 'fotos' }, fs.map(f => h('button', { type: 'button', 'aria-label': `Ver a foto de ${quandoFoto(f)}`, onclick: () => verFoto(f) }, h('img', { src: imagem(f), alt: '', loading: 'lazy' }), h('span', {}, f.enviada ? 'Enviada' : 'Só no celular')))) : null,
+    h('div', { class: 'par' }, h('button', { type: 'button', class: 'botao leve', onclick: () => tirarFoto(id, dia, i, true) }, 'Tirar foto do CMR'),
+      h('button', { type: 'button', class: 'botao', onclick: () => tirarFoto(id, dia, i, false) }, 'Pôr da galeria')));
+}
+
 // ---------- topo ----------
 function topoData(titulo, sub, valor, ir, passo) {
   const inp = h('input', { type: 'date', value: valor, 'aria-label': 'Escolher a data', onchange: () => { if (R.dataValida(inp.value)) ir(inp.value); } });
@@ -205,29 +260,50 @@ const MOTIVO = {
   amplitude: l => `amplitude de ${l.teto / 60} h, até ${R.instante(l.fecho).hora}`,
   anterior: l => `trabalho noturno, 24 h da jornada anterior, até ${R.instante(l.ate).hora}`,
   tachogram: l => `trabalho noturno como o Tachogram conta, até ${R.instante(l.ate).hora}`,
+  semcartao: l => `trabalho noturno. Sem o cartão da jornada de ${curta(l.data)}, conto o pior caso`,
   noite: l => l.seCruzar ? 'trabalho noturno, se passar da meia-noite' : 'trabalho noturno desta jornada, 10 h com os martelos',
+};
+const AVISO_POSSO = {
+  cartao: a => a.ate == null ? `Para eu dizer quanto ganha se esperar, traga o arquivo do cartão com a jornada de ${curta(a.data)}.` : `Pode ter mais tempo, até ${R.fmtDuracao(a.ate)}. Para a conta certa, traga o arquivo do cartão com a jornada de ${curta(a.data)}.`,
+  martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei zero.`,
+  partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
+  conducao: a => `Falta a condução de ${a.datas.map(curta).join(', ')}: o limite da semana pode ser menor.`,
 };
 function folhaPosso(dia) {
   const p = R.aindaPosso(dia, vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, R.agoraAbs(), D.cartao()), f = R.fmtDuracao;
   if (!p) return [];
+  const espera = p.esperas.length ? ` Se esperar até às ${p.esperas.map((e, i) => `${R.instante(e.ate).hora}, ${i ? '' : 'pode conduzir '}${f(e.resta)}`).join('; até às ')}.` : '';
+  const avisos = p.avisos.map(a => h('p', { class: 'recado ambar' }, AVISO_POSSO[a.tipo](a)));
+  if (p.falta) return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' }, '?'),
+    h('div', { class: 'pilha mais' }, h('p', { class: 'recado mal' }, `Não dá para dizer: falta a condução e os martelos de ${curta(p.falta.data)}. As 24 h dessa jornada só fecham às ${R.instante(p.falta.ate).hora} e contam juntas.${espera}`), avisos)];
   return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' + (p.resta <= 0 ? ' mal' : '') }, f(p.resta)),
     h('div', { class: 'pilha mais' },
-      h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${p.espera?.resta > p.resta ? ` Se esperar até às ${R.instante(p.espera.ate).hora}, pode conduzir ${f(p.espera.resta)}.` : ''}`),
+      h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${espera}`), avisos,
       p.limites.slice(1, 4).map(l => h('div', { class: 'contador' }, h('span', {}, maiuscula(MOTIVO[l.tipo](l))), h('b', {}, f(Math.max(0, l.resta))))),
       h('p', { class: 'dica' }, 'Conta com a condução e os martelos lançados em baixo: atualize nas paradas. A pausa de 45 min a cada 4:30 não entra aqui.'))];
+}
+
+/** Desfaz só o que a operação mudou: o que foi escrito depois, e as fotos, ficam. "base" = como a página estaria sem ela. */
+function desfazerPagina(id, antes, depois, base = antes ?? R.paginaNova(id, [])) {
+  const d = D.ler(id), igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (!d) return;
+  if (Object.keys(depois).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !F.daPagina(id).length)) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
+  const novo = structuredClone(d);
+  for (const k of Object.keys(depois)) if (k !== 'alterado' && !igual(depois[k], base[k]) && igual(d[k], depois[k])) novo[k] = structuredClone(base[k]);
+  D.gravar(novo);
 }
 
 /** "Agora" põe a hora na página certa, que pode não ser a que está na tela. */
 function marcarAgora(campo, idTela) {
   const agora = R.agoraAbs(), m = R.ondeMarcar(campo, idTela, D.todos(), agora);
   if (m.erro) return avisar(m.erro, () => {}, 'Entendi', true);
-  const antes = D.ler(m.id), d = structuredClone(antes ?? R.paginaNova(m.id, D.todos())), q = R.instante(agora);
+  const antes = D.ler(m.id), base = structuredClone(antes ?? R.paginaNova(m.id, D.todos())), d = structuredClone(base), q = R.instante(agora);
   d[campo] = q.hora;
   try { D.gravar(d); } catch (e) { console.error(e); return avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
-  const mostrar = () => { if (location.hash === '#/dia/' + m.id) desenhar(); else ir('dia/' + m.id); };
+  const depois = structuredClone(d), mostrar = () => { if (location.hash === '#/dia/' + m.id) desenhar(); else ir('dia/' + m.id); };
   mostrar();
   avisar(`${campo === 'inicio' ? 'Início' : 'Fim'}: ${R.SEMANA[R.diaSemana(q.data)]}, ${curta(q.data)} às ${q.hora}.${m.semFim ? ` A jornada de ${curta(m.semFim)} ficou sem a hora do fim.` : ''}`,
-    () => { if (antes) D.gravar(structuredClone(antes)); else D.apagar(m.id); desenhar(); }, 'Desfazer');
+    () => { desfazerPagina(m.id, antes && base, depois, base); desenhar(); }, 'Desfazer');
 }
 /** O celular muda de hora ao passar a fronteira; o diário fica sempre na hora de Portugal. */
 const outraHora = () => { const a = new Date(), l = R.instante(R.agoraAbs()).hora, c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return l === c ? '' : `Aqui vale a hora de Portugal: agora são ${l} (no celular, ${c}).`; };
@@ -239,18 +315,25 @@ function trazerDoCartao() {
     if (!f) return;
     try {
       if (f.size > 4e6) throw new Error('Este arquivo não é de um cartão de condutor.');
-      const agora = Math.floor(Date.now() / 6e4), r = trazer(lerCartao(await f.arrayBuffer()), { dias: D.todos(), partida: D.cfg().partida, lido: lidoEm(f.name, f.lastModified, agora), agora });
-      const antes = r.paginas.map(d => [R.idDe(d), D.ler(R.idDe(d))]), partida = D.cfg().partida, cartao = D.cartao()?.bruto ?? null;
-      const voltar = () => { for (const [id, d] of antes) if (d) D.gravar(structuredClone(d)); else D.apagar(id); D.gravarCfg({ partida }); D.gravarCartao(cartao); desenhar(); };
+      const agora = Math.floor(Date.now() / 6e4), r = trazer(lerCartao(await f.arrayBuffer()), { dias: D.todos(), partida: D.cfg().partida, lido: lidoEm(f.name, f.lastModified, agora), agora, atual: D.cartao() });
+      const antes = r.paginas.map(d => [R.idDe(d), structuredClone(D.ler(R.idDe(d)))]), partida = D.cfg().partida, cartao = D.cartao();
+      let depois = [], posta = null;
+      const voltar = () => {
+        // primeiro as que saem, para dar lugar às que voltam
+        for (const nova of [true, false]) antes.forEach(([id, d], i) => { if (depois[i] && !d === nova) desfazerPagina(id, d, depois[i]); });
+        if (r.partida && JSON.stringify(D.cfg().partida) === JSON.stringify(r.partida)) D.gravarCfg({ partida });
+        if (posta && D.cartao() === posta) D.gravarCartao(cartao);
+        desenhar();
+      };
       try {
-        r.paginas.forEach(D.gravar);
+        for (const d of r.paginas) { D.gravar(d); depois.push(structuredClone(d)); }
         if (r.partida) D.gravarCfg({ partida: r.partida });
-        D.gravarCartao(r.cartao);
+        if (r.cartao) { D.gravarCartao(r.cartao); posta = D.cartao(); }
       } catch (e) { console.error(e); voltar(); throw new Error('O celular não deixou guardar. Nada foi mudado.'); }
       desenhar();
       const u = R.instante(r.ultima), n = (q, um, varios) => q ? `${q} ${q === 1 ? um : varios}` : '';
       avisar([`Cartão lido até ${curta(u.data)} às ${u.hora}.`, [n(r.novas, 'página nova', 'páginas novas'), n(r.completadas, 'atualizada', 'atualizadas'), n(r.diferentes, 'com hora diferente da sua, que não mexi', 'com hora diferente da sua, que não mexi')].filter(Boolean).join(', ') || 'Já estava tudo aqui',
-        !partida.data && !r.partida ? 'O arquivo é antigo para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
+        r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'O arquivo é antigo para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
     } catch (e) { console.error(e); avisar(e.message, () => {}, 'Entendi', true); }
   } });
   document.body.append(arq); arq.click();
@@ -305,7 +388,7 @@ function telaDia(id) {
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
     if (j.estado === 'excedido') r('mal', `Passou das ${h9} h de amplitude: não cabem 9 h de repouso dentro das ${j.lim.janela / 60} h. Confira as horas no tacógrafo.`);
-    if (j.inicio != null && R.mudaHora(j.inicio, j.fim != null ? j.repouso11 : j.fimJanela)) r('ambar', 'A hora muda nesta noite. Estas contas podem ficar 1 hora erradas: confira no tacógrafo.');
+    if (R.horaRepetida(j.inicio) || R.horaRepetida(j.fim)) r('ambar', 'Nesta noite o relógio atrasou e a hora da 01:00 às 02:00 existiu duas vezes. Confira a amplitude no tacógrafo.');
     if (j.fim != null && R.diaSemana(data) === 6 && R.instante(j.fim).data !== data) r('ambar', 'Esta jornada passou de domingo para segunda. Aqui toda a condução conta na semana de domingo; no tacógrafo ela se divide à meia-noite.');
     const mostra = abs => { if (abs == null) return '\u00a0'; const q = R.instante(abs).data; return `${R.SEMANA[R.diaSemana(q)].split('-')[0]}, ${curta(q)}`; };
     diaIni.textContent = mostra(j.inicio); diaFim.textContent = mostra(j.fim);
@@ -339,9 +422,9 @@ function telaDia(id) {
   const desenharCmr = focar => {
     listaCmr.replaceChildren(...dia.cmrs.map((c, i) => h('div', { class: 'pilha' },
       campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); }, { placeholder: 'Número do documento' }),
-      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); }))),
+      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); }), fotosDoCmr(id, dia, i))),
       h('button', { type: 'button', class: 'botao leve', onclick: () => { dia.cmrs.push({ numero: '', reservas: '' }); guardar(); desenharCmr(true); } }, 'Juntar outro CMR'),
-      dia.cmrs.length > 1 && !dia.cmrs.at(-1).numero && !dia.cmrs.at(-1).reservas ? h('button', { type: 'button', class: 'botao', onclick: () => { dia.cmrs.pop(); guardar(); desenharCmr(); } }, 'Tirar o último, que está vazio') : '');
+      dia.cmrs.length > 1 && !dia.cmrs.at(-1).numero && !dia.cmrs.at(-1).reservas && !F.doCmr(id, dia.cmrs.length - 1).length ? h('button', { type: 'button', class: 'botao', onclick: () => { dia.cmrs.pop(); guardar(); desenharCmr(); } }, 'Tirar o último, que está vazio') : '');
     if (focar) listaCmr.querySelectorAll('input')[dia.cmrs.length * 2 - 2].focus();
   };
   desenharCmr();
@@ -396,10 +479,11 @@ function telaDia(id) {
   relogio = refazer;
 }
 async function apagarDia(id) {
-  const copia = D.ler(id);
-  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular.`, 'Apagar')) return;
+  const copia = D.ler(id), fotos = F.daPagina(id);
+  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular${fotos.length ? `, com ${fotos.length === 1 ? 'a foto' : `as ${fotos.length} fotos`} do CMR` : ''}.`, 'Apagar')) return;
+  try { if (fotos.length) await F.apagar(fotos); } catch (e) { console.error(e); return avisar('Não consegui apagar as fotos. A página ficou como estava.'); }
   D.apagar(id); desenhar();
-  avisar('Página apagada.', () => { D.gravar(copia); desenhar(); }, 'Desfazer');
+  avisar('Página apagada.', async () => { D.gravar(copia); if (fotos.length) await F.repor(fotos); desenhar(); }, 'Desfazer');
 }
 
 function painelConducao(dia, ate, semPrimeiro = false) {
@@ -434,7 +518,7 @@ function linhaDia(id, d, hoje) {
   const j = d && R.jornada(d);
   const trajeto = d && [d.saida, d.chegada].filter(Boolean).join(' → ');
   const km = d && R.kmTotal(d);
-  const det = d && [d.inicio && `${d.inicio}${j.fim != null ? ` às ${R.instante(j.fim).hora}` : ''}`, km != null && `${milhar(km)} km`, d.matricula, REPOUSO[d.repouso]?.replace(/ \(.*/, '')].filter(Boolean).join(', ');
+  const det = d && [d.inicio && `${d.inicio}${j.fim != null ? ` às ${R.instante(j.fim).hora}` : ''}`, km != null && `${milhar(km)} km`, d.matricula, REPOUSO[d.repouso]?.replace(/ \(.*/, ''), F.daPagina(id).length && (F.daPagina(id).length === 1 ? '1 foto' : `${F.daPagina(id).length} fotos`)].filter(Boolean).join(', ');
   return h('li', {}, h('button', { type: 'button', class: 'dia' + (d ? '' : ' vazio') + (iso === hoje ? ' hoje' : ''), onclick: () => ir('dia/' + id) },
     h('span', { class: 'n' }, h('b', {}, +iso.slice(8)), R.SEMANA[R.diaSemana(iso)].slice(0, 3) + (parte === 2 ? ' 2.ª' : '')),
     h('span', { class: 'q' }, d ? trajeto || 'Página sem local' : 'Sem lançamento'),
@@ -494,11 +578,11 @@ function telaAjustes() {
   };
   const idD = 'c' + ++seq;
   const inpData = h('input', { id: idD, type: 'date', class: 'txt', value: p.data, onchange: () => { if (R.dataValida(inpData.value)) mudarP('data', inpData.value); } });
-  const dc = diasSemCopia();
+  const dc = diasSemCopia(), porEnviar = F.todas().filter(f => !f.enviada);
   const arq = h('input', { type: 'file', accept: '.txt,.json,text/plain,application/json', hidden: true, onchange: async () => {
     const f = arq.files[0]; arq.value = '';
     if (!f) return;
-    try { const r = D.repor(await f.text()); desenhar(); avisar(`${r.repostos} ${r.repostos === 1 ? 'dia reposto' : 'dias repostos'}, ${r.mantidos} já estavam iguais ou mais novos aqui.`); }
+    try { const r = D.repor(await f.text()); desenhar(); avisar(`${r.repostos} ${r.repostos === 1 ? 'dia reposto' : 'dias repostos'}, ${r.mantidos} já estavam iguais ou mais novos aqui.${r.cartao ? '' : ' Traga também o cartão: sem ele, a conta da noite fica incompleta.'}`, r.cartao ? null : () => {}, 'Entendi', !r.cartao); }
     catch (e) { avisar(e.message); }
   } });
   $('#tela').replaceChildren(
@@ -506,6 +590,8 @@ function telaAjustes() {
       h('p', { class: 'recado' + (dc > 7 ? ' ambar' : '') }, !D.todos().length ? 'Ainda não há nada para copiar.' : dc === Infinity ? 'Você ainda não fez nenhuma cópia.' : dc <= 0 ? 'Última cópia: hoje.' : `Última cópia: ${dc === 1 ? 'ontem' : `há ${dc} dias`}.`),
       h('p', { class: 'dica' }, 'Os lançamentos ficam só neste celular. Toque no botão, escolha o Google Drive e confirme em Salvar.'),
       h('button', { type: 'button', class: 'botao cheio largo', onclick: guardarCopia }, 'Guardar cópia'),
+      F.todas().length ? h('p', { class: 'recado' + (porEnviar.length ? ' ambar' : '') }, porEnviar.length ? `${porEnviar.length === 1 ? '1 foto de CMR está' : `${porEnviar.length} fotos de CMR estão`} só neste celular. As fotos não vão na cópia: envie-as à parte.` : 'As fotos dos CMR já foram todas enviadas.') : null,
+      porEnviar.length ? h('button', { type: 'button', class: 'botao largo', onclick: () => enviarFotos(porEnviar) }, porEnviar.length > 10 ? 'Enviar 10 fotos' : `Enviar ${porEnviar.length === 1 ? 'a foto' : `as ${porEnviar.length} fotos`}`) : null,
       h('button', { type: 'button', class: 'botao largo', onclick: () => arq.click() }, 'Repor de uma cópia'), arq)),
     folha('Cartão do tacógrafo', h('div', { class: 'pilha' },
       h('p', { class: 'recado' }, D.cartao() ? `Último cartão lido: dados até ${horaDe(D.cartao().ate)}.` : 'Ainda não trouxe nenhum arquivo do cartão.'),
@@ -539,6 +625,7 @@ function paginaInicial() {
 function desenhar(eventoDeRota) {
   const [, aba = '', arg] = location.hash.split('/');
   relogio = null; aberto = null;
+  enderecos.splice(0).forEach(u => URL.revokeObjectURL(u));
   document.body.classList.remove('digitando');
   if (aba === 'semana') telaSemana(R.dataValida(arg) ? R.segundaDe(arg) : R.segundaDe(hojeIso()));
   else if (aba === 'procurar') telaProcurar();
@@ -572,6 +659,7 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
 desenhar();
+F.iniciar().then(() => { if (F.todas().length) desenhar(); }).catch(e => console.error('Sem fotos:', e));
 if (diasSemCopia() > 7 && D.todos().length >= 3) avisar('Faz tempo que você não guarda uma cópia.', () => ir('ajustes'), 'Ver');
 navigator.storage?.persist?.();
 
