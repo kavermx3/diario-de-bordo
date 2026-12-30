@@ -7,6 +7,7 @@ import * as F from './fotos.js';
 
 const K = 'diario-bordo:nuvem', CODIGO = /AKfy[\w-]{20,200}\.[0-9a-f]{64}/, LOTE = 100;
 const VAZIO = () => ({ codigo: '', paginas: {}, soltos: {}, pdfs: {}, ultimo: 0 });
+let vez = 0; // sobe quando se liga ou desliga: uma leitura que começou antes já não se aplica
 let est = VAZIO(), correndo = null, outraVez = false, erro = '', falhas = 0, relogio = 0, avisar = () => {}, recarregar = D.carregar, fazerPdf = null;
 
 export class Falha extends Error { constructor(tipo) { super(tipo); this.tipo = tipo; } }
@@ -85,8 +86,12 @@ async function passagem(codigo) {
     let pdf = null;
     try { pdf = d && fazerPdf?.(d); } catch (e) { console.error('PDF que não saiu:', e); } // não prende o resto
     // com a versão da página: se entretanto o Drive já tiver outra mais nova, a ponte não troca o PDF por este
-    if (pdf) await pede('arquivo', { nome: `diario-${id}.pdf`, base64: await emBase64(new Blob([pdf])), pagina: { id, alterado } });
-    anotar(e => { e.pdfs[id] = alterado; });
+    const r = pdf && await pede('arquivo', { nome: `diario-${id}.pdf`, base64: await emBase64(new Blob([pdf])), pagina: { id, alterado } });
+    if (!r?.velha) { anotar(e => { e.pdfs[id] = alterado; }); continue; }
+    // recusado: outro celular mandou uma versão mais nova da página enquanto isto corria. Junta-se, e o PDF sai na volta seguinte
+    if (r.pagina?.id !== id) throw new Falha('falhou');
+    anotar(e => { if (D.conciliar(r.pagina)) e.paginas[id] = r.pagina.alterado; });
+    avisar('pagina'); outraVez = true;
   }
   if (await F.pronto()) for (const f of fotosPorSubir()) {
     await pede('arquivo', { nome: nomeDaFoto(f), base64: await emBase64(f.arquivo) });
@@ -127,8 +132,13 @@ export function salvar(id) { if (ligado() && !(id in est.pdfs)) anotar(e => { if
 // ---------- ligar e trazer ----------
 /** Junta o que está no Drive ao que está aqui: de cada página fica a mexida por último. */
 async function puxar(codigo) {
+  const minhaVez = vez, antes = est.codigo;
   await F.pronto(); // sem a lista das fotos, uma página com fotos pareceria não ter nenhuma
-  const t = await pedir('tudo', {}, codigo), l = (Array.isArray(t.paginas) ? t.paginas : []).filter(p => p && typeof p.id === 'string' && Number.isFinite(p.alterado));
+  const t = await pedir('tudo', {}, codigo);
+  lerEstado();
+  // enquanto a resposta vinha, desligou ou ligou outro Drive, aqui ou em outra janela: as páginas de um não passam para o outro
+  if (vez !== minhaVez || est.codigo !== antes) throw new Falha('trocou');
+  const l = (Array.isArray(t.paginas) ? t.paginas : []).filter(p => p && typeof p.id === 'string' && Number.isFinite(p.alterado));
   const fora = new Map(D.apagadas().map(a => [a.id, a.alterado])), paginas = {};
   // páginas daqui com mudanças que esse Drive nunca viu, e que lá têm outra versão mais nova: juntam-se, não se trocam
   const subiu = id => codigo === est.codigo && est.paginas[id] === D.ler(id).alterado, juntas = new Set();
@@ -147,19 +157,21 @@ async function puxar(codigo) {
 export async function ligar(texto) {
   const t = String(texto ?? ''), codigo = (CODIGO.exec(t) ?? CODIGO.exec(t.replace(/\s+/g, '')))?.[0]; // colado, pode vir partido em linhas
   if (!codigo) throw new Falha('codigo');
+  vez++; lerEstado();
   const r = await puxar(codigo);
-  est = { ...VAZIO(), codigo, paginas: r.paginas }; erro = ''; falhas = 0;
+  vez++; est = { ...VAZIO(), codigo, paginas: r.paginas }; erro = ''; falhas = 0;
   guardarEstado();
   sincronizar();
   return r;
 }
 export async function trazer() {
+  lerEstado();
   const codigo = est.codigo, r = await puxar(codigo);
   anotar(e => { if (e.codigo === codigo) Object.assign(e.paginas, r.paginas); });
   sincronizar();
   return r;
 }
-export function desligar() { est = VAZIO(); erro = ''; clearTimeout(relogio); guardarEstado(); avisar('fim'); }
+export function desligar() { vez++; est = VAZIO(); erro = ''; clearTimeout(relogio); guardarEstado(); avisar('fim'); }
 export const estado = () => ({ ligado: ligado(), correndo: !!correndo, erro, ultimo: est.ultimo, falta: ligado() ? falta() : null });
 
 /**

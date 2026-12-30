@@ -56,7 +56,7 @@ function perguntar(titulo, texto, sim) {
 }
 
 /** Campo de horas: digita-se 629 e aparece 6:29. "tipo" = hora (até 23:59) ou duracao. */
-function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, dia = false } = {}) {
+function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, dia = false, acabou } = {}) {
   const id = 'c' + ++seq;
   const erro = h('p', { class: 'dica mal', id: id + 'e' });
   const cx = h('div', { class: 'campo' });
@@ -69,7 +69,8 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   const inp = h('input', {
     id, class: 'txt hora', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '--:--', value: valor ?? '', 'aria-describedby': id + 'e',
     oninput: () => { inp.value = R.formatarDigitado(inp.value); mudou(completar(inp.value)); if (inp.value.length >= 4) verificar(); },
-    onblur: () => { inp.value = completar(inp.value); verificar(); }, // já está guardado: aqui só muda a forma
+    onkeydown: e => { if (e.key === 'Enter') inp.blur(); },
+    onblur: () => { inp.value = completar(inp.value); verificar(); acabou?.(); }, // já está guardado: aqui só muda a forma
   });
   cx.append(h('label', { htmlFor: id }, rotulo), inp);
   if (rodape) cx.append(rodape);
@@ -79,13 +80,14 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   verificar();
   return cx;
 }
-function campoTexto(rotulo, valor, mudou, { numero = false, codigo = false, dica, area = false, ...mais } = {}) {
+function campoTexto(rotulo, valor, mudou, { numero = false, codigo = false, dica, area = false, atual, ...mais } = {}) {
   const id = 'c' + ++seq;
   const inp = h(area ? 'textarea' : 'input', {
     id, class: 'txt' + (codigo ? ' codigo' : ''), value: valor ?? '', autocomplete: 'off', ...(numero ? { inputMode: 'numeric' } : {}),
     ...(codigo ? { autocapitalize: 'characters', spellcheck: 'false' } : {}), ...mais,
     oninput: () => { if (numero) { const s = inp.value.replace(/\D/g, '').slice(0, 8); if (s !== inp.value) inp.value = s; } mudou(codigo ? inp.value.toUpperCase() : inp.value); },
   });
+  inp.atual = atual; // o que está na página, para quando ela muda com o campo a ser escrito
   return h('div', { class: 'campo' }, h('label', { htmlFor: id }, rotulo), inp, dica && h('p', { class: 'dica' }, dica));
 }
 function escolha(legenda, opcoes, atual, mudou, { varias = false, livre = false, grade = false } = {}) {
@@ -157,7 +159,7 @@ function textoNuvem() {
 }
 const linhaNuvem = classe => h('p', { class: classe + ' nuvem' }, textoNuvem());
 function mostrarNuvem(evento) {
-  if (evento === 'pagina' && mudouAberta()) return desenhar(); // veio do Drive uma versão mais nova da página que está na tela
+  if (evento === 'pagina' && mudouAberta() && refazerTela()) return; // veio do Drive uma versão mais nova da página que está na tela
   document.querySelectorAll('.nuvem').forEach(p => { p.textContent = textoNuvem(); });
   document.querySelectorAll('[data-foto]').forEach(s => { s.textContent = estadoFoto(F.todas().find(f => f.id === s.dataset.foto)); });
 }
@@ -176,7 +178,7 @@ async function ligarDrive(texto) {
 async function trazerDoDrive() {
   avisar('Trazendo do Google Drive…', null, null, true);
   try { const r = await N.trazer(); desenhar(); avisar(r.vieram ? vindas(r).trim() : 'Já estava tudo aqui.'); }
-  catch (e) { avisar(e.tipo === 'rede' ? 'Sem internet agora. Tente outra vez quando ela voltar.' : motivoNuvem(e.tipo), () => {}, 'Entendi', true); }
+  catch (e) { avisar(e.tipo === 'trocou' ? 'Parei: o Drive foi desligado ou trocado nesse meio-tempo.' :e.tipo === 'rede' ? 'Sem internet agora. Tente outra vez quando ela voltar.' : motivoNuvem(e.tipo), () => {}, 'Entendi', true); }
 }
 function folhaDrive() {
   if (N.ligado()) return folha('Google Drive', h('div', { class: 'pilha' }, linhaNuvem('recado'),
@@ -364,6 +366,8 @@ const AVISO_POSSO = {
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
   fim: a => `Falta a hora do fim da jornada de ${curta(a.data)}: sem ela, não sei se teve 9 h de repouso. Se não teve, pode conduzir menos do que mostro.`,
 };
+const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
+  : `falta a condução${x.soConducao ? '' : ' e os martelos'} de ${curta(x.data)}. As 24 h dessa jornada só fecham às ${R.instante(x.ate).hora} e contam juntas.`;
 const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
 const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return c === R.instante(abs).hora ? '' : ` (${c} no celular)`; };
@@ -375,7 +379,7 @@ function folhaVivo(dia) {
   const linha = (a, b) => h('div', { class: 'contador' }, h('span', {}, a), h('b', {}, b));
   const estado = pausa != null ? `Em pausa desde as ${horaDe(pausa, base)}. ` : '';
   const sai = [h('p', { class: 'rotulo' }, 'Ainda posso trabalhar')];
-  if (p.falta) sai.push(h('p', { class: 'numerao' }, '?'), h('p', { class: 'recado mal' }, `${estado}Não dá para dizer: falta a condução${p.falta.soConducao ? '' : ' e os martelos'} de ${curta(p.falta.data)}, que contam junto até às ${R.instante(p.falta.ate).hora}.`));
+  if (p.falta) sai.push(h('p', { class: 'numerao' }, '?'), h('p', { class: 'recado mal' }, `${estado}Não dá para dizer: ${textoFalta(p.falta)}`));
   else sai.push(h('p', { class: 'numerao' + (l.resta <= 0 ? ' mal' : '') }, f(Math.max(0, l.resta))),
     h('p', { class: 'recado' + (l.resta <= 0 ? ' mal' : l.resta <= 60 ? ' ambar' : '') }, l.resta <= 0
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`
@@ -399,7 +403,7 @@ function folhaPosso(dia) {
   const espera = p.esperas.length ? ` Se esperar até às ${p.esperas.map((e, i) => `${R.instante(e.ate).hora}, ${i ? '' : 'pode conduzir '}${f(e.resta)}`).join('; até às ')}.` : '';
   const avisos = p.avisos.map(a => h('p', { class: 'recado ambar' }, AVISO_POSSO[a.tipo](a)));
   if (p.falta) return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' }, '?'),
-    h('div', { class: 'pilha mais' }, h('p', { class: 'recado mal' }, `Não dá para dizer: falta a condução${p.falta.soConducao ? '' : ' e os martelos'} de ${curta(p.falta.data)}. As 24 h dessa jornada só fecham às ${R.instante(p.falta.ate).hora} e contam juntas.${espera}`), avisos)];
+    h('div', { class: 'pilha mais' }, h('p', { class: 'recado mal' }, `Não dá para dizer: ${textoFalta(p.falta)}${espera}`), avisos)];
   return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' + (p.resta <= 0 ? ' mal' : '') }, f(p.resta)),
     h('div', { class: 'pilha mais' },
       h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${espera}`), avisos,
@@ -472,15 +476,26 @@ function trazerDoCartao() {
 const botaoCartao = classe => h('button', { type: 'button', class: classe, onclick: trazerDoCartao }, 'Trazer do cartão');
 
 // ---------- tela: dia ----------
-let aberto = null; // página que está na tela, para notar mudanças feitas em outra janela
-const mudouAberta = () => !!aberto && (D.ler(R.idDe(aberto))?.alterado ?? 0) !== (aberto.alterado ?? 0);
-/** Lê outra vez o que está guardado: outra janela pode ter mexido. Uma página antiga na tela apagaria o que é mais novo. */
-function reler() { D.carregar(); if (mudouAberta()) desenhar(); }
-let digitado = {}; // quando cada total foi escrito, na página aberta: { id, conducao, martelos, antes, posto }
+let aberto = null; // a página que está na tela: { id, base }, em que "base" é o que estava guardado quando a tela a leu ou gravou
+const mudouAberta = () => !!aberto && D.marcaDe(aberto.id) !== aberto.base.texto;
+/** Lê outra vez o que está guardado: outra janela pode ter mexido. */
+function reler() { D.carregar(); if (mudouAberta()) refazerTela(); }
+/** Refaz a tela sem ele pedir. Com um campo a ser escrito, espera que saia dele, ou um minuto parado: refazer agora tirava-lhe o teclado a meio. */
+let porRefazer = false, tocou = 0;
+const escrevendo = () => Date.now() - tocou < 6e4 && !!document.activeElement?.matches('#tela input.txt, #tela textarea');
+for (const e of ['focusin', 'input']) addEventListener(e, () => { tocou = Date.now(); });
+function refazerTela() { if (escrevendo()) { porRefazer = true; return false; } desenhar(); return true; }
+/** A junção mexeu no texto que ele está a escrever: o campo tem de mostrar o mesmo, senão a letra seguinte apagava o que veio. */
+function acertarCampo() {
+  const c = document.activeElement, v = c.atual?.();
+  if (v == null || v === c.value) return;
+  const p = c.selectionStart; c.value = v; c.setSelectionRange(p, p);
+}
+let digitado = {}; // quando cada total foi escrito, na página aberta: { id, conducao, martelos, novo }
 function telaDia(id) {
   const { data, parte } = R.lerId(id);
   const dia = D.ler(id) ? structuredClone(D.ler(id)) : R.paginaNova(id, D.todos());
-  aberto = dia;
+  const pagina = aberto = { id, base: { texto: D.marcaDe(id), pagina: JSON.stringify(dia) } };
   const hoje = hojeIso(), recentes = data === hoje || data === R.somarDias(hoje, -1);
   const [a, m, n] = data.split('-');
   topoData(`${+n} de ${R.MESES[m - 1]}`, `${R.SEMANA[R.diaSemana(data)]}, ${a}${data === hoje ? ' (hoje)' : ''}${parte === 2 ? ', 2.ª jornada' : ''}`, data, d => ir('dia/' + d), 1);
@@ -495,7 +510,11 @@ function telaDia(id) {
   // Guarda logo; as contas esperam a pessoa parar de digitar, para nada se mexer debaixo do dedo.
   let espera;
   const guardar = jaa => {
-    try { if (D.gravar(dia)) { clearTimeout(espera); desenhar(); return avisar('Esta página também tinha sido mexida em outra janela. Juntei as duas.'); } } catch (e) { console.error(e); avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
+    try {
+      const juntou = D.gravar(dia, false, pagina.base);
+      pagina.base = { texto: D.marcaDe(id) };
+      if (juntou) { avisar('Esta página também tinha sido mexida em outro lugar. Juntei as duas.'); if (refazerTela()) return clearTimeout(espera); acertarCampo(); }
+    } catch (e) { console.error(e); avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
     clearTimeout(espera);
     if (jaa) refazer(); else espera = setTimeout(refazer, 250);
   };
@@ -503,17 +522,18 @@ function telaDia(id) {
   // contagem ao vivo
   const vivo = h('section', { class: 'folha', hidden: true }), vivoContas = h('div');
   const mesmo = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const porAcerto = a => { if (a) dia.acerto = a; else delete dia.acerto; };
   const totais = (campo, v) => {
     if (dia[campo] === v) return;
-    const agora = R.agoraAbs();
     if (digitado.id !== id) digitado = { id };
-    // cada tecla faz um total: enquanto escreve, o acerto que veio de meio número não fica
-    if (digitado.posto && agora - digitado.posto.em <= 15 && mesmo(dia.acerto, digitado.posto)) porAcerto(digitado.antes);
-    dia[campo] = v; digitado[campo] = agora; digitado.posto = null;
-    const a = (dia.vivo || R.trabalhoAoVivo(dia, agora) != null) && R.acertoDosDois(dia, digitado);
-    if (a) { digitado.antes = dia.acerto; digitado.posto = a; porAcerto(a); }
-    guardar();
+    digitado[campo] = R.agoraAbs(); digitado.novo = true;
+    mudar(campo, v);
+  };
+  /** Só ao sair do campo: enquanto escreve, meio número não pode acertar a contagem. */
+  const acertar = () => {
+    if (aberto !== pagina || digitado.id !== id || !digitado.novo) return;
+    digitado.novo = false;
+    const a = (dia.vivo || R.trabalhoAoVivo(dia, R.agoraAbs()) != null) && R.acertoDosDois(dia, digitado);
+    if (a && !mesmo(a, dia.acerto)) { dia.acerto = a; guardar(); }
   };
   const confirmarTotais = () => {
     const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
@@ -552,7 +572,7 @@ function telaDia(id) {
   contas.push(() => {
     const j = R.jornadaSeguida(D.todos(), dia), agora = R.agoraAbs();
     const partes = [j.lim.a11, j.lim.a9 - j.lim.a11, j.lim.janela - j.lim.a9];
-    const aberta = j.inicio != null && j.fim == null && agora >= j.inicio && agora < j.inicio + j.lim.janela;
+    const semInicio = !!j.anterior && j.desde == null, aberta = j.inicio != null && j.fim == null && !semInicio && agora >= j.inicio && agora < j.inicio + j.lim.janela;
     let feito = j.amplitude ?? (aberta ? agora - (j.desde ?? j.inicio) : 0);
     trilho.classList.toggle('vazio', j.inicio == null);
     [...trilho.children].forEach((i, k) => { i.style.flex = `${partes[k]} 0 0`; i.style.setProperty('--cheio', Math.max(0, Math.min(1, feito / partes[k]))); feito -= partes[k]; });
@@ -565,7 +585,7 @@ function telaDia(id) {
     if (j.fim != null) limites.firstChild.children[1].textContent = R.fmtDuracao(j.amplitude);
     const rec = [];
     const r = (cls, t) => rec.push(h('p', { class: 'recado ' + cls }, t));
-    if (j.desde != null) r('ambar', `Entre a jornada de ${curta(j.anterior.data)} e esta parou ${j.anterior.fim ? '' : 'no máximo '}${R.fmtDuracao(Math.max(0, j.parou))}. Com menos de 9 h não é repouso diário: a condução do dia e a amplitude contam desde as ${horaDe(j.desde, data)}.`);
+    if (j.anterior) r('ambar', `Entre a jornada de ${curta(j.anterior.data)} e esta ${semInicio ? 'pode ter parado só' : j.anterior.fim ? 'parou' : 'parou no máximo'} ${R.fmtDuracao(Math.max(0, j.parou))}. Com menos de 9 h não é repouso diário: ${semInicio ? 'as duas contam juntas, e falta a hora do início da primeira' : `a condução do dia e a amplitude contam desde as ${horaDe(j.desde, data)}`}.`);
     for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
@@ -578,7 +598,7 @@ function telaDia(id) {
     if (fuso) rec.push(h('p', { class: 'dica' }, fuso));
     segunda.hidden = parte === 2 || !!D.ler(data + '_2') || j.fim == null || R.instante(j.fim).data !== data;
     const ontem = vizinhos(id).antes;
-    if (ontem && j.inicio != null && j.desde == null) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
+    if (ontem && j.inicio != null && !j.anterior) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
     recJornada.replaceChildren(...rec);
     recJornada.hidden = !rec.length;
   });
@@ -607,8 +627,8 @@ function telaDia(id) {
   const desenharCmr = focar => {
     const soltas = F.soltas(id, dia.cmrs);
     listaCmr.replaceChildren(...dia.cmrs.map((c, i) => h('div', { class: 'pilha' },
-      campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); verTirar(); }, { placeholder: 'Número do documento' }),
-      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); verTirar(); }), fotosDoCmr(id, dia, i))),
+      campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); verTirar(); }, { placeholder: 'Número do documento', atual: () => c.numero }),
+      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); verTirar(); }, { atual: () => c.reservas }), fotosDoCmr(id, dia, i))),
       h('button', { type: 'button', class: 'botao leve', onclick: () => { dia.cmrs.push({ numero: '', reservas: '' }); guardar(); desenharCmr(true); } }, 'Juntar outro CMR'),
       tirar, soltas.length ? h('div', { class: 'pilha' }, h('p', { class: 'dica' }, 'Fotos de um CMR que já não está nesta página:'), grelhaFotos(soltas)) : '');
     verTirar();
@@ -658,10 +678,10 @@ function telaDia(id) {
     folha('Veículo', h('div', { class: 'pilha' },
       h('div', { class: 'par' }, campoTexto('Matrícula', dia.matricula, v => mudar('matricula', v), { codigo: true }), campoTexto('Reboque', dia.reboque, v => mudar('reboque', v), { codigo: true })),
       h('div', { class: 'par' }, campoTexto('Kms de saída', dia.kmSaida, v => mudar('kmSaida', v), { numero: true }), campoTexto('Kms de chegada', dia.kmChegada, v => mudar('kmChegada', v), { numero: true })), kms)),
-    folha('Condução e trabalho', h('div', { class: 'par' }, campoHora('Condução do dia', dia.conducao, v => totais('conducao', v), { tipo: 'duracao', dia: true }), campoHora('Martelos', dia.martelos, v => totais('martelos', v), { tipo: 'duracao', dia: true })), h('div', { class: 'mais' }, botaoCartao('botao leve')), painel),
+    folha('Condução e trabalho', h('div', { class: 'par' }, campoHora('Condução do dia', dia.conducao, v => totais('conducao', v), { tipo: 'duracao', dia: true, acabou: acertar }), campoHora('Martelos', dia.martelos, v => totais('martelos', v), { tipo: 'duracao', dia: true, acabou: acertar })), h('div', { class: 'mais' }, botaoCartao('botao leve')), painel),
     folha('Repouso no fim do dia', escolha('Diário ou semanal', opRep, dia.repouso, v => { mudar('repouso', v, true); horasSemanal.hidden = !R.ehSemanal(v); }, { livre: true }), horasSemanal, recRep),
     folha('Extras', extras, h('div', { class: 'pilha mais' }, Object.values(detalhe))),
-    folha('Notas', campoTexto('Escreva o que quiser', dia.notas, v => mudar('notas', v), { area: true })),
+    folha('Notas', campoTexto('Escreva o que quiser', dia.notas, v => mudar('notas', v), { area: true, atual: () => dia.notas })),
     h('div', { class: 'acoes' },
       h('button', { type: 'button', class: 'botao cheio largo', onclick: () => salvar(id) }, 'Salvar'), linhaNuvem('dica'),
       h('button', { type: 'button', class: 'botao largo', onclick: () => D.ler(id) ? pdfDoDia(D.ler(id)) : avisar('Preencha alguma coisa primeiro.') }, 'PDF deste dia'),
@@ -820,7 +840,7 @@ function paginaInicial() {
 }
 function desenhar(eventoDeRota) {
   const [, aba = '', arg] = location.hash.split('/');
-  relogio = null; aberto = null;
+  relogio = null; aberto = null; porRefazer = false;
   enderecos.splice(0).forEach(u => URL.revokeObjectURL(u));
   document.body.classList.remove('digitando');
   if (aba === 'semana') telaSemana(R.dataValida(arg) ? R.segundaDe(arg) : R.segundaDe(hojeIso()));
@@ -841,23 +861,23 @@ N.iniciar({ aoAvisar: mostrarNuvem, reler, pdf: d => pdfDia(d, R.saldos(D.todos(
 aplicarTema();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
 addEventListener('hashchange', () => desenhar(true));
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalar = e; if (location.hash.startsWith('#/ajustes')) desenhar(); });
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalar = e; if (location.hash.startsWith('#/ajustes')) refazerTela(); });
 // Com o teclado aberto, as abas saem da frente. Só voltam depois do toque acabar:
 // se voltassem logo, apareceriam debaixo do dedo e o toque perdia-se.
 let voltaAbas;
 addEventListener('focusin', e => { if (celular && e.target.matches('input.txt, textarea')) { clearTimeout(voltaAbas); document.body.classList.add('digitando'); } });
-addEventListener('focusout', () => { clearTimeout(voltaAbas); voltaAbas = setTimeout(() => document.body.classList.remove('digitando'), 350); });
+addEventListener('focusout', () => { clearTimeout(voltaAbas); voltaAbas = setTimeout(() => { document.body.classList.remove('digitando'); if (porRefazer && !escrevendo()) desenhar(); }, 350); });
 let visto = hojeIso();
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  if (document.hidden) { tocou = 0; return; } // ao voltar, vê logo o que mudou
   reler();
-  if (visto !== hojeIso()) { visto = hojeIso(); desenhar(); } else relogio?.();
+  if (visto !== hojeIso()) { visto = hojeIso(); refazerTela(); } else relogio?.();
 });
 // outra janela acabou de gravar
 addEventListener('storage', e => { if (!e.key || (e.key.startsWith('diario-bordo:') && e.key !== 'diario-bordo:nuvem')) reler(); });
-setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
+setInterval(() => { if (document.hidden) return; if (porRefazer && !escrevendo()) desenhar(); else relogio?.(); }, 30000);
 desenhar();
-F.abrir().then(ligarFotosAntigas).then(() => { if (F.todas().length) desenhar(); }).catch(e => console.error('Sem fotos:', e));
+F.abrir().then(ligarFotosAntigas).then(() => { if (F.todas().length) refazerTela(); }).catch(e => console.error('Sem fotos:', e));
 if (diasSemCopia() > 7 && D.todos().length >= 3) avisar('Faz tempo que você não guarda uma cópia.', () => ir('ajustes'), 'Ver');
 navigator.storage?.persist?.();
 

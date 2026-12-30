@@ -1,5 +1,5 @@
 // Guarda tudo neste celular (localStorage). O envio para o Drive é à parte, em nuvem.js. Uma chave por página: uma estragada não leva as outras.
-import { dataValida, paginaNova, lerDuracao, idDe, trabalhoAoVivo, agoraAbs } from './regras.js';
+import { dataValida, paginaNova, lerDuracao, idDe, tempoTrabalho, trabalhoAoVivo, agoraAbs } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
@@ -37,7 +37,7 @@ export function limparDia(bruto) {
     if (l.length) d.pausas = l;
   }
   if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) d.acerto = { em: bruto.acerto.em, total: bruto.acerto.total };
-  if (bruto.vivo === true) d.vivo = true;
+  if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;
 }
@@ -82,6 +82,8 @@ export function carregar() {
 }
 export const todos = () => [...dias.values()];
 export const ler = id => dias.get(id) ?? null;
+/** O que está guardado desta página, tal como esta janela o viu por último: serve de "base" a quem a tem na tela. */
+export const marcaDe = id => visto.get(id) ?? null;
 export const cfg = () => cfgMem;
 
 const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -89,18 +91,29 @@ const vazio = c => !c.numero.trim() && !c.reservas.trim();
 /**
  * Junta a "minha" (muda-a) o que só a "outra" tem. "antes" = a versão de onde as duas saíram, ou null se não se sabe.
  * Campo mudado só na outra: vale o dela. Mudado nas duas: fica o meu; dos CMR e das notas, que são prova, ficam os dois.
+ * Sem o "antes": vazio ou por marcar de um lado, vale o que está escrito ou marcado; do cartão, a leitura com mais trabalho; das
+ * pausas, a lista que continua a outra. Os CMR mudam-se no lugar: os campos que estão na tela continuam ligados a eles.
  */
 export function juntarVersoes(minha, antes, outra) {
   let mexeu = false;
   for (const k of new Set([...Object.keys(minha), ...Object.keys(outra)])) {
     if (k === 'alterado' || k === 'data' || k === 'parte' || igual(minha[k], outra[k]) || (antes && igual(outra[k], antes[k]))) continue;
-    if (antes && igual(minha[k], antes[k])) { if (outra[k] === undefined) delete minha[k]; else minha[k] = structuredClone(outra[k]); mexeu = true; }
-    else if (!antes && outra[k] !== undefined && (minha[k] === undefined || minha[k] === '')) { minha[k] = structuredClone(outra[k]); mexeu = true; } // vazio de um lado: vale o escrito
+    if (antes && igual(minha[k], antes[k])) {
+      if (outra[k] === undefined) delete minha[k];
+      else if (k === 'cmrs') minha.cmrs = outra.cmrs.map((c, i) => { const m = minha.cmrs[i] ?? {}; for (const p in m) delete m[p]; return Object.assign(m, c); });
+      else minha[k] = structuredClone(outra[k]);
+      mexeu = true;
+    }
+    else if (!antes && outra[k] !== undefined && (minha[k] === undefined || minha[k] === '' || (minha[k] === false && outra[k] === true))) { minha[k] = structuredClone(outra[k]); mexeu = true; }
+    else if (!antes && k === 'provado' && tempoTrabalho({ provado: outra[k] }) > tempoTrabalho({ provado: minha[k] })) { minha[k] = { ...minha[k], ...outra[k] }; mexeu = true; }
+    else if (!antes && k === 'pausas' && outra[k] && continua(outra[k], minha[k])) { minha[k] = structuredClone(outra[k]); mexeu = true; }
     else if (k === 'cmrs') mexeu = juntarCmrs(minha, antes, outra) || mexeu;
     else if (k === 'notas' && outra.notas.trim() && !minha.notas.includes(outra.notas)) { minha.notas = outra.notas.includes(minha.notas) ? outra.notas : `${minha.notas}\n${outra.notas}`; mexeu = true; }
   }
   return mexeu;
 }
+/** As pausas "b" são as "a" e mais alguma coisa: a que estava aberta foi fechada, ou houve outras depois. */
+const continua = (b, a) => b.length >= a.length && a.every(([de, ate], i) => b[i][0] === de && (b[i][1] === ate || ate === null));
 function juntarCmrs(minha, antes, outra) {
   let mexeu = false;
   const doAntes = c => antes?.cmrs.some(x => igual(x, c));
@@ -118,11 +131,13 @@ function juntarCmrs(minha, antes, outra) {
 
 /**
  * Lança erro se o celular recusar; quem chama mostra o aviso. "mesmaData" = mudança interna, que não conta como mexida.
- * Devolve true se outra janela tinha mudado a mesma página: "d" fica com as duas coisas e a tela tem de ser refeita.
+ * Devolve true se a página guardada tinha mudado: "d" fica com as duas coisas e a tela tem de ser refeita.
+ * "base" = { texto, pagina }: de onde "d" partiu, quando está na tela há algum tempo (texto = marcaDe ao abrir; pagina = o que a
+ * tela mostrou, se ainda não havia nada guardado). Sem ela, "d" vem do que esta janela leu por último.
  */
-export function gravar(d, mesmaData = false) {
-  const id = idDe(d), guardado = localStorage.getItem(chave(id)), daqui = visto.get(id), outra = guardado !== null && guardado !== daqui ? limparDia(lerTexto(guardado)) : null;
-  const juntou = !!outra && juntarVersoes(d, limparDia(lerTexto(daqui ?? null)), outra), era = d.alterado;
+export function gravar(d, mesmaData = false, base = null) {
+  const id = idDe(d), guardado = localStorage.getItem(chave(id)), daqui = base ? base.texto : visto.get(id), outra = guardado !== null && guardado !== daqui ? limparDia(lerTexto(guardado)) : null;
+  const juntou = !!outra && juntarVersoes(d, limparDia(lerTexto(daqui ?? base?.pagina ?? null)), outra), era = d.alterado;
   // sempre para a frente, mesmo que o relógio do celular ande para trás: no Drive fica a versão mais nova
   if (!mesmaData || juntou) d.alterado = Math.max(Date.now(), (dias.get(id)?.alterado ?? 0) + 1, (outra?.alterado ?? 0) + 1, (lerChave(chaveFora(id))?.alterado ?? 0) + 1);
   // jornada seguida ao vivo: agora mesmo, ou até esta gravação, que lhe pôs o fim
@@ -149,15 +164,17 @@ export function receber(d) {
   escrever(d);
 }
 /**
- * O Drive tem uma versão mais nova desta página, e a daqui tinha mudanças que ainda não subiram: ficam as duas coisas.
+ * O Drive tem outra versão desta página, e a daqui tinha mudanças que ainda não subiram: ficam as duas coisas. Onde não
+ * dá para ficar com as duas, vale a mexida por último, que pode ser a daqui se ele escreveu enquanto o envio corria.
  * "v" = a página do Drive. Devolve true se ficou exatamente a do Drive.
  */
 export function conciliar(v) {
   const minha = dias.get(v.id), d = v.apagada ? null : limparDia(v);
   // apagada num lado e mexida no outro: fica a página, nunca se perde o que foi escrito
   if (!minha) { if (d) receber(d); else esquecerApagada(v.id, Infinity); mudou(); return true; }
-  const nova = d ?? structuredClone(minha);
-  if (d && !juntarVersoes(nova, null, minha)) { receber(d); mudou(); return true; }
+  const daqui = !d || minha.alterado > v.alterado, nova = daqui ? structuredClone(minha) : d, outra = daqui ? d : minha;
+  const juntou = !!outra && juntarVersoes(nova, null, outra);
+  if (!daqui && !juntou) { receber(d); mudou(); return true; }
   nova.alterado = Math.max(Date.now(), minha.alterado + 1, v.alterado + 1);
   if (d) receber(nova); else escrever(nova);
   mudou();
