@@ -106,6 +106,9 @@ input.txt::placeholder { color: var(--tinta-2); font-weight: 400; opacity: .75; 
 .recado:empty, .recado[hidden] { display: none; }
 .recado .botao { margin-top: 10px; }
 .mais { margin-top: var(--e2); }
+.partes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: var(--e2); }
+.partes a { text-decoration: none; color: inherit; font-size: 15px; padding-inline: 8px; }
+.partes a[aria-current] { background: var(--placa-fundo); border-color: var(--placa-fundo); color: #fff; }
 
 /* saldos */
 .saldo { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 2px 10px; }

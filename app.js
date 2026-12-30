@@ -1,5 +1,6 @@
 import * as R from './regras.js';
 import * as D from './dados.js';
+import { lerCartao, trazer, lidoEm } from './cartao.js';
 import { pdfDia, pdfTabela, dataLonga, dataCurta, REPOUSO } from './pdf.js';
 
 // ---------- peças ----------
@@ -52,7 +53,7 @@ function perguntar(titulo, texto, sim) {
 }
 
 /** Campo de horas: digita-se 629 e aparece 6:29. "tipo" = hora (até 23:59) ou duracao. */
-function campoHora(rotulo, valor, mudou, { tipo = 'hora', botaoAgora = false, dica } = {}) {
+function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica } = {}) {
   const id = 'c' + ++seq;
   const erro = h('p', { class: 'dica mal', id: id + 'e' });
   const cx = h('div', { class: 'campo' });
@@ -68,7 +69,8 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', botaoAgora = false, di
     onblur: () => { inp.value = R.completar(inp.value); verificar(); }, // já está guardado: aqui só muda a forma
   });
   cx.append(h('label', { htmlFor: id }, rotulo), inp);
-  if (botaoAgora) cx.append(h('button', { type: 'button', class: 'botao leve', 'aria-label': `${rotulo}: pôr a hora de agora`, onclick: () => { inp.value = R.instante(R.agoraAbs()).hora; mudou(inp.value); verificar(); } }, 'Agora'));
+  if (rodape) cx.append(rodape);
+  if (agora) cx.append(h('button', { type: 'button', class: 'botao leve', 'aria-label': `${rotulo}: pôr o dia e a hora de agora`, onclick: agora }, 'Agora'));
   if (dica) cx.append(h('p', { class: 'dica' }, dica));
   cx.append(erro);
   verificar();
@@ -118,7 +120,7 @@ async function entregarPdf(fazer, nome) {
   try { if (await entregar(fazer(), nome, 'application/pdf') === 'baixado') avisar('PDF guardado em Downloads.'); }
   catch (e) { console.error(e); avisar('Não consegui gerar o PDF. Seus lançamentos continuam guardados.'); }
 }
-const pdfDoDia = d => entregarPdf(() => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome), `diario-${d.data}.pdf`);
+const pdfDoDia = d => entregarPdf(() => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome), `diario-${R.idDe(d)}.pdf`);
 const pdfPeriodo = (dias, titulo, nome) => dias.length ? entregarPdf(() => pdfTabela(dias, titulo, D.cfg().nome), nome) : avisar('Não há dias lançados neste período.');
 async function guardarCopia() {
   const r = await entregar(D.exportar(), `diario-de-bordo-copia-${hojeIso()}.txt`, 'text/plain');
@@ -145,9 +147,9 @@ function topoData(titulo, sub, valor, ir, passo) {
 const topoSimples = t => $('#topo').replaceChildren(h('div', { class: 'linha-topo simples' }, h('h1', {}, t)));
 
 // ---------- trabalho noturno ----------
-const vizinhos = data => {
-  const l = D.todos().sort((x, y) => x.data < y.data ? -1 : 1);
-  return { antes: l.filter(d => d.data < data).at(-1), depois: l.find(d => d.data > data) };
+const vizinhos = id => {
+  const l = D.todos().sort(R.porId);
+  return { antes: l.filter(d => R.idDe(d) < id).at(-1), depois: l.find(d => R.idDe(d) > id) };
 };
 const curta = iso => dataCurta(iso).slice(0, 5);
 const horaDe = (abs, base) => { const q = R.instante(abs); return q.hora + (q.data === base ? '' : ` de ${curta(q.data)}`); };
@@ -155,9 +157,9 @@ const dezH = R.fmtDuracao(R.LIMITES.noite);
 
 /** Avisos curtos para o alto da página do dia. Devolve [classe, texto]. */
 function avisosNoite(dia, data) {
-  const agora = R.agoraAbs(), { antes, depois } = vizinhos(data), sai = [], f = R.fmtDuracao;
+  const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   // 1. as 24 h da jornada anterior ainda estavam abertas quando esta começou
-  const a = antes && R.noite(antes, dia, agora);
+  const a = antes && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.estado !== 'livre') {
     const ate = horaDe(a.fecha, data), de = curta(antes.data);
     if (a.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h nas 24 h que começaram em ${de}. Somou ${f(a.min)}${a.max > a.min ? ` a ${f(a.max)}` : ''} até ${ate}.`]);
@@ -166,7 +168,7 @@ function avisosNoite(dia, data) {
     else if (agora < a.fecha) sai.push(['ambar', a.resta > 0 ? `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, só pode trabalhar mais ${f(a.resta)}.` : `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, não pode trabalhar mais: já tem ${dezH}.`]);
   }
   // 2. as 24 h desta jornada
-  const n = R.noite(dia, depois, agora);
+  const n = R.noite(dia, depois, agora, cartao);
   if (!n) return sai;
   const ate = horaDe(n.fecha, data);
   if (n.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h. Somou ${f(n.min)}${n.max > n.min ? ` a ${f(n.max)}` : ''} até ${ate}${n.entra ? `, já com o começo da jornada de ${curta(depois.data)}` : ''}.`]);
@@ -187,25 +189,83 @@ function avisosNoite(dia, data) {
 }
 /** A barra das 10 h, junto da condução. */
 function painelNoite(dia, data) {
-  const agora = R.agoraAbs(), { antes, depois } = vizinhos(data), sai = [], f = R.fmtDuracao;
+  const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   const t = R.tempoTrabalho(dia);
   sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
-  const a = antes && R.noite(antes, dia, agora);
+  const a = antes && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
-  const n = R.noite(dia, depois, agora);
+  const n = R.noite(dia, depois, agora, cartao);
   if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno: ainda posso trabalhar', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
   return sai;
 }
 
+// ---------- quanto ainda posso conduzir ----------
+const MOTIVO = {
+  dia: l => `condução do dia, no máximo ${R.fmtDuracao(l.teto)}`, semana: () => '56 h por semana', bissemanal: () => '90 h em duas semanas',
+  amplitude: l => `amplitude de ${l.teto / 60} h, até ${R.instante(l.fecho).hora}`,
+  anterior: l => `trabalho noturno, 24 h da jornada anterior, até ${R.instante(l.ate).hora}`,
+  tachogram: l => `trabalho noturno como o Tachogram conta, até ${R.instante(l.ate).hora}`,
+  noite: l => l.seCruzar ? 'trabalho noturno, se passar da meia-noite' : 'trabalho noturno desta jornada, 10 h com os martelos',
+};
+function folhaPosso(dia) {
+  const p = R.aindaPosso(dia, vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, R.agoraAbs(), D.cartao()), f = R.fmtDuracao;
+  if (!p) return [];
+  return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' + (p.resta <= 0 ? ' mal' : '') }, f(p.resta)),
+    h('div', { class: 'pilha mais' },
+      h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${p.espera?.resta > p.resta ? ` Se esperar até às ${R.instante(p.espera.ate).hora}, pode conduzir ${f(p.espera.resta)}.` : ''}`),
+      p.limites.slice(1, 4).map(l => h('div', { class: 'contador' }, h('span', {}, maiuscula(MOTIVO[l.tipo](l))), h('b', {}, f(Math.max(0, l.resta))))),
+      h('p', { class: 'dica' }, 'Conta com a condução e os martelos lançados em baixo: atualize nas paradas. A pausa de 45 min a cada 4:30 não entra aqui.'))];
+}
+
+/** "Agora" põe a hora na página certa, que pode não ser a que está na tela. */
+function marcarAgora(campo, idTela) {
+  const agora = R.agoraAbs(), m = R.ondeMarcar(campo, idTela, D.todos(), agora);
+  if (m.erro) return avisar(m.erro, () => {}, 'Entendi', true);
+  const antes = D.ler(m.id), d = structuredClone(antes ?? R.paginaNova(m.id, D.todos())), q = R.instante(agora);
+  d[campo] = q.hora;
+  try { D.gravar(d); } catch (e) { console.error(e); return avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
+  const mostrar = () => { if (location.hash === '#/dia/' + m.id) desenhar(); else ir('dia/' + m.id); };
+  mostrar();
+  avisar(`${campo === 'inicio' ? 'Início' : 'Fim'}: ${R.SEMANA[R.diaSemana(q.data)]}, ${curta(q.data)} às ${q.hora}.${m.semFim ? ` A jornada de ${curta(m.semFim)} ficou sem a hora do fim.` : ''}`,
+    () => { if (antes) D.gravar(structuredClone(antes)); else D.apagar(m.id); desenhar(); }, 'Desfazer');
+}
+/** O celular muda de hora ao passar a fronteira; o diário fica sempre na hora de Portugal. */
+const outraHora = () => { const a = new Date(), l = R.instante(R.agoraAbs()).hora, c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return l === c ? '' : `Aqui vale a hora de Portugal: agora são ${l} (no celular, ${c}).`; };
+
+// ---------- cartão do tacógrafo ----------
+function trazerDoCartao() {
+  const arq = h('input', { type: 'file', hidden: true, onchange: async () => {
+    const f = arq.files[0]; arq.remove();
+    if (!f) return;
+    try {
+      if (f.size > 4e6) throw new Error('Este arquivo não é de um cartão de condutor.');
+      const agora = Math.floor(Date.now() / 6e4), r = trazer(lerCartao(await f.arrayBuffer()), { dias: D.todos(), partida: D.cfg().partida, lido: lidoEm(f.name, f.lastModified, agora), agora });
+      const antes = r.paginas.map(d => [R.idDe(d), D.ler(R.idDe(d))]), partida = D.cfg().partida, cartao = D.cartao()?.bruto ?? null;
+      const voltar = () => { for (const [id, d] of antes) if (d) D.gravar(structuredClone(d)); else D.apagar(id); D.gravarCfg({ partida }); D.gravarCartao(cartao); desenhar(); };
+      try {
+        r.paginas.forEach(D.gravar);
+        if (r.partida) D.gravarCfg({ partida: r.partida });
+        D.gravarCartao(r.cartao);
+      } catch (e) { console.error(e); voltar(); throw new Error('O celular não deixou guardar. Nada foi mudado.'); }
+      desenhar();
+      const u = R.instante(r.ultima), n = (q, um, varios) => q ? `${q} ${q === 1 ? um : varios}` : '';
+      avisar([`Cartão lido até ${curta(u.data)} às ${u.hora}.`, [n(r.novas, 'página nova', 'páginas novas'), n(r.completadas, 'atualizada', 'atualizadas'), n(r.diferentes, 'com hora diferente da sua, que não mexi', 'com hora diferente da sua, que não mexi')].filter(Boolean).join(', ') || 'Já estava tudo aqui',
+        !partida.data && !r.partida ? 'O arquivo é antigo para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
+    } catch (e) { console.error(e); avisar(e.message, () => {}, 'Entendi', true); }
+  } });
+  document.body.append(arq); arq.click();
+}
+const botaoCartao = classe => h('button', { type: 'button', class: classe, onclick: trazerDoCartao }, 'Trazer do cartão');
+
 // ---------- tela: dia ----------
 let aberto = null; // página que está na tela, para notar mudanças feitas noutra janela
-function telaDia(data) {
-  const cfg = D.cfg();
-  const dia = D.ler(data) ? structuredClone(D.ler(data)) : R.paginaNova(data, D.todos());
+function telaDia(id) {
+  const { data, parte } = R.lerId(id);
+  const dia = D.ler(id) ? structuredClone(D.ler(id)) : R.paginaNova(id, D.todos());
   aberto = dia;
   const hoje = hojeIso(), recentes = data === hoje || data === R.somarDias(hoje, -1);
   const [a, m, n] = data.split('-');
-  topoData(`${+n} de ${R.MESES[m - 1]}`, `${R.SEMANA[R.diaSemana(data)]}, ${a}${data === hoje ? ' (hoje)' : ''}`, data, d => ir('dia/' + d), 1);
+  topoData(`${+n} de ${R.MESES[m - 1]}`, `${R.SEMANA[R.diaSemana(data)]}, ${a}${data === hoje ? ' (hoje)' : ''}${parte === 2 ? ', 2.ª jornada' : ''}`, data, d => ir('dia/' + d), 1);
 
   const contas = [];
   const refazer = () => contas.forEach(f => f());
@@ -247,19 +307,29 @@ function telaDia(data) {
     if (j.estado === 'excedido') r('mal', `Passou das ${h9} h de amplitude: não cabem 9 h de repouso dentro das ${j.lim.janela / 60} h. Confira as horas no tacógrafo.`);
     if (j.inicio != null && R.mudaHora(j.inicio, j.fim != null ? j.repouso11 : j.fimJanela)) r('ambar', 'A hora muda nesta noite. Estas contas podem ficar 1 hora erradas: confira no tacógrafo.');
     if (j.fim != null && R.diaSemana(data) === 6 && R.instante(j.fim).data !== data) r('ambar', 'Esta jornada passou de domingo para segunda. Aqui toda a condução conta na semana de domingo; no tacógrafo ela se divide à meia-noite.');
-    const ontem = D.todos().filter(d => d.data < data).sort((x, y) => x.data < y.data ? 1 : -1)[0];
+    const mostra = abs => { if (abs == null) return '\u00a0'; const q = R.instante(abs).data; return `${R.SEMANA[R.diaSemana(q)].split('-')[0]}, ${curta(q)}`; };
+    diaIni.textContent = mostra(j.inicio); diaFim.textContent = mostra(j.fim);
+    const fuso = recentes ? outraHora() : '';
+    if (fuso) rec.push(h('p', { class: 'dica' }, fuso));
+    segunda.hidden = parte === 2 || !!D.ler(data + '_2') || j.fim == null || R.instante(j.fim).data !== data;
+    const ontem = vizinhos(id).antes;
     if (ontem && j.inicio != null) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
     recJornada.replaceChildren(...rec);
     recJornada.hidden = !rec.length;
   });
+  const diaIni = h('p', { class: 'dica' }), diaFim = h('p', { class: 'dica' });
+  const segunda = h('button', { type: 'button', class: 'botao leve mais', hidden: true, onclick: () => ir(`dia/${data}_2`) }, 'Comecei outra jornada neste dia');
+  const partes = parte === 2 || D.ler(data + '_2') ? h('nav', { class: 'partes', 'aria-label': 'Jornadas deste dia' }, [data, data + '_2'].map((i, k) => h('a', { class: 'botao', href: '#/dia/' + i, 'aria-current': i === id ? 'page' : null }, `${k + 1}.ª jornada${D.ler(i)?.inicio ? `, ${D.ler(i).inicio}` : ''}`))) : null;
+  const posso = h('section', { class: 'folha', hidden: true });
+  contas.push(() => { const p = folhaPosso(dia); posso.replaceChildren(...p); posso.hidden = !p.length; });
   const fer = R.feriadosEm(data);
-  const trazido = dia.trazidoDe && !D.ler(data) ? h('p', { class: 'dica' }, `Veículo e local vieram da página de ${dataCurta(dia.trazidoDe).slice(0, 5)}. Corrija só o que mudou.`) : null;
-  const jornada = h('section', { class: 'folha argolas' }, h('h2', { class: 'so-leitor' }, 'Jornada'),
+  const trazido = dia.trazidoDe && !D.ler(id) ? h('p', { class: 'dica' }, `Veículo e local vieram da página de ${dataCurta(dia.trazidoDe).slice(0, 5)}. Corrija só o que mudou.`) : null;
+  const jornada = h('section', { class: 'folha argolas' }, h('h2', { class: 'so-leitor' }, 'Jornada'), partes,
     fer.length ? h('p', { class: 'recado', }, `Feriado nacional: ${fer.length === 12 ? 'nos 12 países' : fer.map(f => R.PAISES[f]).join(', ')}.`) : null,
     h('div', { class: 'par' + (fer.length ? ' mais' : '') },
-      campoHora('Iniciei às', dia.inicio, v => mudar('inicio', v), { botaoAgora: recentes }),
-      campoHora('Terminei às', dia.fim, v => mudar('fim', v), { botaoAgora: recentes })),
-    h('div', { class: 'regua' }, trilho, limites), recJornada,
+      campoHora('Iniciei às', dia.inicio, v => mudar('inicio', v), { rodape: diaIni, agora: recentes && (() => marcarAgora('inicio', id)) }),
+      campoHora('Terminei às', dia.fim, v => mudar('fim', v), { rodape: diaFim, agora: recentes && (() => marcarAgora('fim', id)) })),
+    h('div', { class: 'regua' }, trilho, limites), recJornada, segunda,
     h('div', { class: 'mais' }, escolha('Condutores', [[1, '1 condutor'], [2, '2 condutores']], dia.condutores, v => { mudar('condutores', v, true); dupla.hidden = v !== 2; })));
   const dupla = h('div', { class: 'par mais', hidden: dia.condutores !== 2 }, campoTexto('Condutor 1', dia.condutor1, v => mudar('condutor1', v)), campoTexto('Condutor 2', dia.condutor2, v => mudar('condutor2', v)));
   jornada.append(dupla);
@@ -310,25 +380,25 @@ function telaDia(data) {
     dia, (k, v) => { mudar(k, v, true); if (detalhe[k]) detalhe[k].hidden = !v; }, { varias: true, grade: true });
 
   $('#tela').replaceChildren(
-    jornada,
+    jornada, posso,
     folha('Viagem', h('div', { class: 'pilha' }, trazido, h('div', { class: 'par' }, campoTexto('Local de saída', dia.saida, v => mudar('saida', v)), campoTexto('Local de chegada', dia.chegada, v => mudar('chegada', v))), listaCmr)),
     folha('Veículo', h('div', { class: 'pilha' },
       h('div', { class: 'par' }, campoTexto('Matrícula', dia.matricula, v => mudar('matricula', v), { codigo: true }), campoTexto('Reboque', dia.reboque, v => mudar('reboque', v), { codigo: true })),
       h('div', { class: 'par' }, campoTexto('Kms de saída', dia.kmSaida, v => mudar('kmSaida', v), { numero: true }), campoTexto('Kms de chegada', dia.kmChegada, v => mudar('kmChegada', v), { numero: true })), kms)),
-    folha('Condução e trabalho', h('div', { class: 'par' }, campoHora('Condução do dia', dia.conducao, v => mudar('conducao', v), { tipo: 'duracao' }), campoHora('Martelos', dia.martelos, v => mudar('martelos', v), { tipo: 'duracao' })), painel),
+    folha('Condução e trabalho', h('div', { class: 'par' }, campoHora('Condução do dia', dia.conducao, v => mudar('conducao', v), { tipo: 'duracao' }), campoHora('Martelos', dia.martelos, v => mudar('martelos', v), { tipo: 'duracao' })), h('div', { class: 'mais' }, botaoCartao('botao leve')), painel),
     folha('Repouso no fim do dia', escolha('Diário ou semanal', opRep, dia.repouso, v => { mudar('repouso', v, true); horasSemanal.hidden = !R.ehSemanal(v); }, { livre: true }), horasSemanal, recRep),
     folha('Extras', extras, h('div', { class: 'pilha mais' }, Object.values(detalhe))),
     folha('Notas', campoTexto('Escreva o que quiser', dia.notas, v => mudar('notas', v), { area: true })),
     h('div', { class: 'acoes' },
-      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => D.ler(data) ? pdfDoDia(D.ler(data)) : avisar('Preencha alguma coisa primeiro.') }, 'PDF deste dia'),
-      D.ler(data) && h('button', { type: 'button', class: 'botao perigo largo', onclick: () => apagarDia(data) }, 'Apagar esta página')));
+      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => D.ler(id) ? pdfDoDia(D.ler(id)) : avisar('Preencha alguma coisa primeiro.') }, 'PDF deste dia'),
+      D.ler(id) && h('button', { type: 'button', class: 'botao perigo largo', onclick: () => apagarDia(id) }, 'Apagar esta página')));
   refazer();
   relogio = refazer;
 }
-async function apagarDia(data) {
-  const copia = D.ler(data);
-  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(data)} sai do celular.`, 'Apagar')) return;
-  D.apagar(data); desenhar();
+async function apagarDia(id) {
+  const copia = D.ler(id);
+  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular.`, 'Apagar')) return;
+  D.apagar(id); desenhar();
   avisar('Página apagada.', () => { D.gravar(copia); desenhar(); }, 'Desfazer');
 }
 
@@ -351,7 +421,7 @@ function painelConducao(dia, ate, semPrimeiro = false) {
   if (s.reduzidos != null) sai.push(h('div', { class: 'contador' }, h('span', {}, 'Repousos reduzidos desde o semanal'), bolas(s.reduzidos, R.LIMITES.reduzidos)));
   if (s.atual.dez > R.LIMITES.dezPorSemana) sai.push(h('p', { class: 'recado mal' }, 'O limite é de 2 dias de 10 h por semana.'));
   if (s.reduzidos > R.LIMITES.reduzidos) sai.push(h('p', { class: 'recado mal' }, 'O limite é de 3 repousos reduzidos entre dois semanais.'));
-  const faltam = [...s.anterior.semConducao, ...s.atual.semConducao].filter(d => d !== dia?.data);
+  const faltam = [...s.anterior.semConducao, ...s.atual.semConducao].filter(d => d !== dia?.data || dia.conducao);
   if (faltam.length) sai.push(h('p', { class: 'recado ambar' }, `Falta a condução de ${faltam.map(d => dataCurta(d).slice(0, 5)).join(', ')}. O saldo mostrado está maior do que o real.`));
   const semRep = s.reduzidos == null ? [] : R.semRepouso(D.todos(), p, dia ? R.somarDias(ate, -1) : ate);
   if (semRep.length) sai.push(h('p', { class: 'recado ambar' }, `Falta marcar o repouso de ${semRep.map(d => dataCurta(d).slice(0, 5)).join(', ')}.`));
@@ -359,13 +429,14 @@ function painelConducao(dia, ate, semPrimeiro = false) {
 }
 
 // ---------- tela: semana ----------
-function linhaDia(iso, d, hoje) {
+function linhaDia(id, d, hoje) {
+  const { data: iso, parte } = R.lerId(id);
   const j = d && R.jornada(d);
   const trajeto = d && [d.saida, d.chegada].filter(Boolean).join(' → ');
   const km = d && R.kmTotal(d);
   const det = d && [d.inicio && `${d.inicio}${j.fim != null ? ` às ${R.instante(j.fim).hora}` : ''}`, km != null && `${milhar(km)} km`, d.matricula, REPOUSO[d.repouso]?.replace(/ \(.*/, '')].filter(Boolean).join(', ');
-  return h('li', {}, h('button', { type: 'button', class: 'dia' + (d ? '' : ' vazio') + (iso === hoje ? ' hoje' : ''), onclick: () => ir('dia/' + iso) },
-    h('span', { class: 'n' }, h('b', {}, +iso.slice(8)), R.SEMANA[R.diaSemana(iso)].slice(0, 3)),
+  return h('li', {}, h('button', { type: 'button', class: 'dia' + (d ? '' : ' vazio') + (iso === hoje ? ' hoje' : ''), onclick: () => ir('dia/' + id) },
+    h('span', { class: 'n' }, h('b', {}, +iso.slice(8)), R.SEMANA[R.diaSemana(iso)].slice(0, 3) + (parte === 2 ? ' 2.ª' : '')),
     h('span', { class: 'q' }, d ? trajeto || 'Página sem local' : 'Sem lançamento'),
     h('span', { class: 'c' }, d?.conducao || ''),
     d && h('span', { class: 'd' }, det)));
@@ -375,7 +446,7 @@ function telaSemana(seg) {
   const p = D.cfg().partida, s = R.saldos(D.todos(), p, dom);
   topoData(`${dataCurta(seg).slice(0, 5)} a ${dataCurta(dom).slice(0, 5)}`, seg === R.segundaDe(hoje) ? 'esta semana' : 'semana de ' + dom.slice(0, 4), seg, d => ir('semana/' + R.segundaDe(d)), 7);
   const mes = seg === R.segundaDe(hoje) ? hoje.slice(0, 7) : seg.slice(0, 7);
-  const noites = dias.filter(d => R.noite(d, vizinhos(d.data).depois, R.agoraAbs())?.estado === 'passou').map(d => d.data).sort();
+  const noites = dias.filter(d => R.noite(d, vizinhos(R.idDe(d)).depois, R.agoraAbs(), D.cartao())?.estado === 'passou').map(d => d.data).sort();
   const soma = dias.reduce((n, d) => n + (R.lerDuracao(d.conducao) ?? 0), 0);
   $('#tela').replaceChildren(
     h('section', { class: 'folha argolas' }, s.semana != null
@@ -383,7 +454,7 @@ function telaSemana(seg) {
       : [h('p', { class: 'rotulo' }, 'Condução lançada nesta semana'), h('p', { class: 'numerao' }, R.fmtDuracao(soma))],
       h('div', { class: 'pilha mais' }, painelConducao(null, dom, true), s.proxima != null && h('p', { class: 'dica' }, `Na semana seguinte poderá conduzir até ${R.fmtDuracao(s.proxima)}, se não conduzir mais nesta.`))),
     noites.length ? h('p', { class: 'recado mal' }, `Trabalho noturno acima de 10 h nas 24 h que começaram em ${noites.map(curta).join(', ')}.`) : '',
-    folha('Dias', h('ul', { class: 'dias' }, Array.from({ length: 7 }, (_, i) => { const iso = R.somarDias(seg, i); return linhaDia(iso, D.ler(iso), hoje); }))),
+    folha('Dias', h('ul', { class: 'dias' }, Array.from({ length: 7 }, (_, i) => R.somarDias(seg, i)).flatMap(iso => [iso, D.ler(iso + '_2') && iso + '_2']).filter(Boolean).map(id => linhaDia(id, D.ler(id), hoje)))),
     folha('Totais lançados', h('div', { class: 'totais' }, h('div', {}, h('span', {}, 'Condução'), h('b', {}, R.fmtDuracao(soma))), h('div', {}, h('span', {}, 'Trabalho'), h('b', {}, R.fmtDuracao(s.atual.trabalho))), h('div', {}, h('span', {}, 'Kms'), h('b', {}, milhar(s.atual.km))))),
     h('div', { class: 'acoes' },
       h('button', { type: 'button', class: 'botao cheio largo', onclick: () => pdfPeriodo(dias, `Semana de ${dataCurta(seg)} a ${dataCurta(dom)}`, `diario-semana-${seg}.pdf`) }, 'PDF desta semana'),
@@ -403,7 +474,7 @@ function telaProcurar() {
     const meses = Map.groupBy ? Map.groupBy(achados, d => d.data.slice(0, 7)) : achados.reduce((mp, d) => mp.set(d.data.slice(0, 7), [...(mp.get(d.data.slice(0, 7)) ?? []), d]), new Map());
     res.replaceChildren(...[...meses].map(([m, ds]) => h('section', { class: 'folha' },
       h('div', { class: 'mes' }, h('h2', {}, maiuscula(nomeMes(m))), h('button', { type: 'button', class: 'botao leve', 'aria-label': `PDF de ${nomeMes(m)}`, onclick: () => pdfMes(m) }, 'PDF do mês')),
-      h('ul', { class: 'dias' }, ds.map(d => linhaDia(d.data, d, hoje))))));
+      h('ul', { class: 'dias' }, ds.map(d => linhaDia(R.idDe(d), d, hoje))))));
   };
   $('#tela').replaceChildren(folha(null, campoTexto('Data, matrícula, reboque, CMR ou local', busca, v => { busca = v; listar(); }, { type: 'search', enterKeyHint: 'search', dica: 'Exemplos: 03/01, janeiro, Burgos' })), res);
   listar();
@@ -436,8 +507,12 @@ function telaAjustes() {
       h('p', { class: 'dica' }, 'Os lançamentos ficam só neste celular. Toque no botão, escolha o Google Drive e confirme em Salvar.'),
       h('button', { type: 'button', class: 'botao cheio largo', onclick: guardarCopia }, 'Guardar cópia'),
       h('button', { type: 'button', class: 'botao largo', onclick: () => arq.click() }, 'Repor de uma cópia'), arq)),
+    folha('Cartão do tacógrafo', h('div', { class: 'pilha' },
+      h('p', { class: 'recado' }, D.cartao() ? `Último cartão lido: dados até ${horaDe(D.cartao().ate)}.` : 'Ainda não trouxe nenhum arquivo do cartão.'),
+      h('p', { class: 'dica' }, 'Escolha o arquivo do seu cartão de condutor (termina em .ddd). Horas, condução, martelos, Kms, matrícula e repousos entram sozinhos. O que você escreveu à mão não muda. O arquivo não sai do celular.'),
+      botaoCartao('botao cheio largo'))),
     folha('Ponto de partida', h('div', { class: 'pilha' },
-      h('p', { class: 'dica' }, 'Preencha uma vez, com o que o tacógrafo mostra antes do primeiro dia lançado aqui.'),
+      h('p', { class: 'dica' }, 'Preencha uma vez, com o que o tacógrafo mostra antes do primeiro dia lançado aqui. Se trouxer um arquivo recente do cartão, ele preenche isto.'),
       h('div', { class: 'campo' }, h('label', { htmlFor: idD }, 'Primeiro dia lançado neste app'), inpData),
       h('p', {}, 'Condução já feita antes desse dia:'),
       h('div', { class: 'par' }, campoHora('Nesta semana', p.semana, v => mudarP('semana', v), { tipo: 'duracao' }), campoHora('Semana anterior', p.anterior, v => mudarP('anterior', v), { tipo: 'duracao' })),
@@ -448,7 +523,7 @@ function telaAjustes() {
       escolha('Tela', [['auto', 'Igual ao celular'], ['claro', 'Clara'], ['escuro', 'Escura']], cfg.tema, v => { D.gravarCfg({ tema: v }); aplicarTema(); }))),
     folha('Sobre', h('div', { class: 'pilha' },
       instalar && h('button', { type: 'button', class: 'botao cheio largo', onclick: async () => { instalar.prompt(); await instalar.userChoice; instalar = null; desenhar(); } }, 'Instalar no celular'),
-      h('p', { class: 'dica' }, 'Caderno pessoal de apoio. Na fiscalização vale o tacógrafo. Use sempre a mesma hora (a do caderno), também quando mudar de país.'))));
+      h('p', { class: 'dica' }, 'Caderno pessoal de apoio. Na fiscalização vale o tacógrafo. As horas são sempre as de Portugal, em qualquer país, como no Tachogram.'))));
   estado();
 }
 
@@ -456,11 +531,10 @@ function telaAjustes() {
 const ABAS = [['dia', 'Dia', 'hoje'], ['semana', 'Semana', 'semana'], ['procurar', 'Procurar', 'procurar'], ['ajustes', 'Ajustes', 'ajustes']];
 let relogio = null;
 const ir = r => { location.hash = '#/' + r; };
-/** De madrugada, com a jornada de ontem por fechar, abre a página de ontem. */
+/** Com uma jornada aberta, abre a página dela, mesmo que já seja outro dia. */
 function paginaInicial() {
-  const hoje = hojeIso(), ontem = D.ler(R.somarDias(hoje, -1));
-  if (ontem && !D.ler(hoje)) { const j = R.jornada(ontem); if (j.inicio != null && j.fim == null && R.agoraAbs() < j.fimJanela) return ontem.data; }
-  return hoje;
+  const c = R.emCurso(D.todos(), R.agoraAbs()), hoje = hojeIso();
+  return c ? R.idDe(c) : D.ler(hoje + '_2') ? hoje + '_2' : hoje;
 }
 function desenhar(eventoDeRota) {
   const [, aba = '', arg] = location.hash.split('/');
@@ -469,7 +543,7 @@ function desenhar(eventoDeRota) {
   if (aba === 'semana') telaSemana(R.dataValida(arg) ? R.segundaDe(arg) : R.segundaDe(hojeIso()));
   else if (aba === 'procurar') telaProcurar();
   else if (aba === 'ajustes') telaAjustes();
-  else telaDia(R.dataValida(arg) ? arg : paginaInicial());
+  else telaDia(R.idValido(arg) ? arg : paginaInicial());
   const atual = ABAS.some(a => a[0] === aba) ? aba : 'dia';
   $('#abas').replaceChildren(...ABAS.map(([r, n, i]) => h('a', { href: '#/' + r, 'aria-current': r === atual ? 'page' : null }, icone(i), n)));
   if (eventoDeRota) scrollTo(0, 0);
@@ -492,9 +566,9 @@ addEventListener('focusout', () => { clearTimeout(voltaAbas); voltaAbas = setTim
 let visto = hojeIso();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  const antes = aberto?.alterado ?? 0, data = aberto?.data;
+  const antes = aberto?.alterado ?? 0, id = aberto && R.idDe(aberto);
   D.carregar();
-  if (visto !== hojeIso() || (data && (D.ler(data)?.alterado ?? 0) !== antes)) { visto = hojeIso(); desenhar(); } else relogio?.();
+  if (visto !== hojeIso() || (id && (D.ler(id)?.alterado ?? 0) !== antes)) { visto = hojeIso(); desenhar(); } else relogio?.();
 });
 setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
 desenhar();

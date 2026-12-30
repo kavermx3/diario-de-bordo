@@ -1,9 +1,9 @@
-// Guarda tudo só neste telemóvel (localStorage). Uma chave por dia: um dia estragado não leva os outros.
-import { dataValida, paginaNova, lerDuracao } from './regras.js';
+// Guarda tudo só neste celular (localStorage). Uma chave por página: uma estragada não leva as outras.
+import { dataValida, paginaNova, lerDuracao, idDe, lisboa } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
-let dias = null;
+let dias = null, cartaoMem = null;
 
 const CFG = { nome: '', tema: 'auto', partida: { data: '', semana: '', anterior: '', dez: null, reduzidos: null }, ultimaCopia: '' };
 let cfgMem = null;
@@ -14,9 +14,9 @@ const inteiro = (v, max) => Number.isInteger(v) && v >= 0 && v <= max ? v : null
 /** Aceita só os campos conhecidos: serve para o que está guardado e para a cópia reposta. */
 export function limparDia(bruto) {
   if (!bruto || typeof bruto !== 'object' || !dataValida(bruto.data)) return null;
-  const d = paginaNova(bruto.data, []);
+  const d = paginaNova(bruto.data + (bruto.parte === 2 ? '_2' : ''), []);
   for (const k of Object.keys(d)) {
-    if (k === 'data' || k === 'cmrs' || k === 'condutores' || !(k in bruto)) continue;
+    if (k === 'data' || k === 'parte' || k === 'cmrs' || k === 'condutores' || !(k in bruto)) continue;
     d[k] = typeof d[k] === 'boolean' ? bruto[k] === true : texto(bruto[k], k === 'notas' ? 10000 : 200);
   }
   for (const k of ['kmSaida', 'kmChegada']) d[k] = d[k].replace(/\D/g, '').slice(0, 8);
@@ -26,6 +26,8 @@ export function limparDia(bruto) {
     const l = bruto.cmrs.slice(0, 50).map(c => ({ numero: texto(c?.numero), reservas: texto(c?.reservas, 1000) }));
     if (l.length) d.cmrs = l;
   }
+  // o que veio do cartão: um arquivo mais novo pode atualizar isto, mas nunca o que foi escrito à mão
+  if (bruto.doCartao && typeof bruto.doCartao === 'object') d.doCartao = Object.fromEntries(Object.entries(bruto.doCartao).filter(([k]) => k !== 'doCartao' && Object.hasOwn(d, k)).map(([k, v]) => [k, k === 'condutores' ? v : texto(v)]));
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;
 }
@@ -47,28 +49,42 @@ export function carregar() {
     const k = localStorage.key(i);
     if (!k.startsWith(PRE + 'dia:')) continue;
     const d = limparDia(lerChave(k));
-    if (d) dias.set(d.data, d);
+    if (d) dias.set(idDe(d), d);
   }
+  cartaoMem = prepararCartao(lerChave(PRE + 'cartao'));
   cfgMem = limparCfg(lerChave(PRE + 'cfg') ?? CFG);
 }
 export const todos = () => [...dias.values()];
-export const ler = data => dias.get(data) ?? null;
+export const ler = id => dias.get(id) ?? null;
 export const cfg = () => cfgMem;
 
 /** Lança erro se o telemóvel recusar; quem chama mostra o aviso. */
 export function gravar(d) {
   d.alterado = Date.now();
-  localStorage.setItem(chave(d.data), JSON.stringify(d));
-  dias.set(d.data, d);
+  localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
+  dias.set(idDe(d), d);
 }
-export function apagar(data) { localStorage.removeItem(chave(data)); dias.delete(data); }
+export function apagar(id) { localStorage.removeItem(chave(id)); dias.delete(id); }
+
+// Blocos de trabalho do último cartão lido, em minutos UTC: { de, ate, t: [[início, fim], …] }.
+function prepararCartao(c) {
+  const n = Number.isFinite;
+  if (!c || !n(c.de) || !n(c.ate) || !Array.isArray(c.t)) return null;
+  return { bruto: c, de: lisboa(c.de), ate: lisboa(c.ate), t: c.t.filter(x => Array.isArray(x) && n(x[0]) && n(x[1]) && x[1] > x[0]).map(([a, b]) => [lisboa(a), lisboa(b)]) };
+}
+/** Na hora de Portugal, pronto para as contas. */
+export const cartao = () => cartaoMem;
+export function gravarCartao(c) {
+  if (c) localStorage.setItem(PRE + 'cartao', JSON.stringify(c)); else localStorage.removeItem(PRE + 'cartao');
+  cartaoMem = prepararCartao(c);
+}
 export function gravarCfg(novo) {
   cfgMem = { ...cfgMem, ...novo };
   localStorage.setItem(PRE + 'cfg', JSON.stringify(cfgMem));
 }
 
 export function exportar() {
-  const lista = todos().sort((a, b) => a.data < b.data ? -1 : 1);
+  const lista = todos().sort((a, b) => idDe(a) < idDe(b) ? -1 : 1);
   return JSON.stringify({ app: 'diario-de-bordo', versao: 1, feitaEm: new Date().toISOString(), cfg: cfgMem, dias: lista }, null, 1);
 }
 
@@ -81,10 +97,10 @@ export function repor(conteudo) {
   for (const bruto of b.dias) {
     const d = limparDia(bruto);
     if (!d) { r.recusados++; continue; }
-    const aqui = dias.get(d.data);
+    const aqui = dias.get(idDe(d));
     if (aqui && aqui.alterado >= d.alterado) { r.mantidos++; continue; }
-    localStorage.setItem(chave(d.data), JSON.stringify(d));
-    dias.set(d.data, d);
+    localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
+    dias.set(idDe(d), d);
     r.repostos++;
   }
   const c = limparCfg(b.cfg);

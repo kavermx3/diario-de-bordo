@@ -110,7 +110,7 @@ export function pdfDia(d, saldo, nome) {
     y += alt + 18;
   };
   const j = R.jornada(d);
-  p.txt(M, y, maiuscula(dataLonga(d.data)), 16, { f: 'B' });
+  p.txt(M, y, maiuscula(dataLonga(d.data)) + (d.parte === 2 ? ' (2.ª jornada)' : ''), 16, { f: 'B' });
   p.txt(M + W, y, nome || '', 10, { al: 'd', cor: 'fraca' });
   const fer = R.feriadosEm(d.data);
   if (fer.length) { y += 15; p.txt(M, y, 'Feriado nacional: ' + fer.map(f => R.PAISES[f]).join(', '), fer.length > 9 ? 7.5 : 9, { cor: 'fraca' }); }
@@ -152,11 +152,11 @@ export function pdfTabela(dias, titulo, nome) {
   cab();
   const t = { c: 0, w: 0, km: 0 };
   let par = false;
-  for (const d of [...dias].sort((a, b) => a.data < b.data ? -1 : 1)) {
+  for (const d of [...dias].sort(R.porId)) {
     const j = R.jornada(d), km = R.kmTotal(d);
     t.c += R.lerDuracao(d.conducao) ?? 0; t.w += R.tempoTrabalho(d) ?? 0; t.km += km ?? 0;
     const cel = [
-      `${dataCurta(d.data)}\n${R.SEMANA[R.diaSemana(d.data)].split('-')[0]}`, d.inicio, quando(j.fim, d.data), dur(j.amplitude), d.conducao, dur(R.tempoTrabalho(d)),
+      `${dataCurta(d.data)}\n${R.SEMANA[R.diaSemana(d.data)].split('-')[0]}${d.parte === 2 ? ', 2.ª jorn.' : ''}`, d.inicio, quando(j.fim, d.data), dur(j.amplitude), d.conducao, dur(R.tempoTrabalho(d)),
       (REPOUSO[d.repouso] ?? '') + (R.ehSemanal(d.repouso) && d.semanalHoras ? ` ${d.semanalHoras}` : ''),
       [d.saida, d.chegada].filter(Boolean).join('\n'), [d.matricula, d.reboque].filter(Boolean).join('\n'), milhar(km),
       d.cmrs.map(c => [c.numero, c.reservas].filter(Boolean).join(': ')).filter(Boolean).join('\n'), [...extras(d), d.notas.trim()].filter(Boolean).join('; '),
@@ -176,7 +176,7 @@ export function pdfTabela(dias, titulo, nome) {
   }
   if (y > 530) { p.nova(); cab(); }
   p.lin(M, y, M + 786, y, 'tinta', 1);
-  p.txt(M + 4, y + 15, `Total: ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}   •   Condução ${R.fmtDuracao(t.c)}   •   Trabalho ${R.fmtDuracao(t.w)}   •   ${milhar(t.km)} km`, 10, { f: 'B' });
+  p.txt(M + 4, y + 15, `Total: ${dias.length} ${dias.length === 1 ? 'jornada' : 'jornadas'}   •   Condução ${R.fmtDuracao(t.c)}   •   Trabalho ${R.fmtDuracao(t.w)}   •   ${milhar(t.km)} km`, 10, { f: 'B' });
   p.paginas.forEach((q, i) => { p.p = q; p.txt(M, 580, 'Registro pessoal de apoio. Não substitui os dados do tacógrafo.', 7.5, { cor: 'fraca' }); p.txt(842 - M, 580, `${i + 1} de ${p.paginas.length}`, 7.5, { cor: 'fraca', al: 'd' }); });
   return p.bytes('Diário de Bordo - ' + titulo);
 }
