@@ -23,11 +23,14 @@ export function limparDia(bruto) {
   if (!['', 'd11', 'd39', 'd9', 's45', 's24'].includes(d.repouso)) d.repouso = '';
   d.condutores = bruto.condutores === 2 ? 2 : 1;
   if (Array.isArray(bruto.cmrs)) {
-    const l = bruto.cmrs.slice(0, 50).map(c => ({ numero: texto(c?.numero), reservas: texto(c?.reservas, 1000) }));
+    const vistos = new Set(), codigo = c => typeof c?.id === 'string' && /^[\w-]{1,40}$/.test(c.id) && !vistos.has(c.id) && vistos.add(c.id);
+    const l = bruto.cmrs.slice(0, 50).map(c => ({ numero: texto(c?.numero), reservas: texto(c?.reservas, 1000), ...(codigo(c) ? { id: c.id } : {}) }));
     if (l.length) d.cmrs = l;
   }
   // o que veio do cartão: um arquivo mais novo pode atualizar isto, mas nunca o que foi escrito à mão
   if (bruto.doCartao && typeof bruto.doCartao === 'object') d.doCartao = Object.fromEntries(Object.entries(bruto.doCartao).filter(([k]) => k !== 'doCartao' && Object.hasOwn(d, k)).map(([k, v]) => [k, k === 'condutores' ? v : texto(v)]));
+  // o que o cartão mostra, mesmo quando na página ficou outra coisa escrita à mão
+  if (bruto.provado && typeof bruto.provado === 'object') d.provado = Object.fromEntries(['inicio', 'fim', 'conducao', 'martelos'].filter(k => texto(bruto.provado[k])).map(k => [k, texto(bruto.provado[k])]));
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;
 }
@@ -58,9 +61,9 @@ export const todos = () => [...dias.values()];
 export const ler = id => dias.get(id) ?? null;
 export const cfg = () => cfgMem;
 
-/** Lança erro se o telemóvel recusar; quem chama mostra o aviso. */
-export function gravar(d) {
-  d.alterado = Date.now();
+/** Lança erro se o telemóvel recusar; quem chama mostra o aviso. "mesmaData" = mudança interna, que não conta como mexida. */
+export function gravar(d, mesmaData = false) {
+  if (!mesmaData) d.alterado = Date.now();
   localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
   dias.set(idDe(d), d);
 }
@@ -99,6 +102,11 @@ export function repor(conteudo) {
     if (!d) { r.recusados++; continue; }
     const aqui = dias.get(idDe(d));
     if (aqui && aqui.alterado >= d.alterado) { r.mantidos++; continue; }
+    // as fotos deste celular estão ligadas ao código de cada CMR: o mesmo número continua com o mesmo código
+    for (const c of d.cmrs) {
+      const meu = c.numero && aqui?.cmrs.find(x => x.id && x.numero === c.numero);
+      if (meu && !d.cmrs.some(x => x !== c && x.id === meu.id)) c.id = meu.id;
+    }
     localStorage.setItem(chave(idDe(d)), JSON.stringify(d));
     dias.set(idDe(d), d);
     r.repostos++;

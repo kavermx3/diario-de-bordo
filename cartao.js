@@ -3,6 +3,7 @@
 // Não confere a assinatura digital: serve para preencher o diário, não como prova.
 
 import * as R from './regras.js';
+import { ehZip, abrirZip } from './zip.js';
 
 const REP = 0, DISP = 1, TRAB = 2, COND = 3;
 const u16 = (b, p) => b[p] << 8 | b[p + 1];
@@ -32,17 +33,20 @@ function atividades(d) {
   const fim = u16(d, 2), byte = k => d[4 + (k % tam)], par = k => byte(k) << 8 | byte(k + 1);
   if (tam < 14 || p >= tam || fim >= tam) throw new Error('vazio');
   // tem de chegar ao registro mais novo sem passar duas vezes pelo mesmo sítio: se não chega, faltam dias e as contas sairiam folgadas
-  for (let andou = 0; ;) {
+  for (let andou = 0, anterior = 0; ;) {
     const n = par(p + 2), dia = minutos(par(p + 4) * 65536 + par(p + 6));
     andou += n;
-    if (n < 14 || n % 2 || n > 2892 || andou > tam) throw new Error('incompleto');
+    // tamanho, data ou hora que não podem existir: não se adivinha, porque um bloco a menos daria horas a mais
+    if (n < 14 || n % 2 || n > 2892 || andou > tam || dia % 1440 || dia <= anterior) throw new Error('incompleto');
+    anterior = dia;
     const l = [];
     for (let k = 12; k + 1 < n; k += 2) {
       const v = par(p + k), fora = v >> 13 & 1, dupla = v >> 14 & 1;
+      if ((v & 2047) >= 1440 || dia + (v & 2047) < (l.at(-1)?.de ?? 0)) throw new Error('incompleto');
       // cartão fora do tacógrafo e sem entrada manual: período desconhecido, conta como repouso
       l.push({ de: dia + (v & 2047), a: fora && !dupla ? REP : v >> 11 & 3, dupla: !fora && !!dupla });
     }
-    if (dia > 0 && dia % 1440 === 0) dias.set(dia, l.filter(x => x.de < dia + 1440));
+    dias.set(dia, l);
     if (p === fim) break;
     p = (p + n) % tam;
   }
@@ -90,6 +94,24 @@ export function lerCartao(conteudo) {
   return { atos, veiculos: vs ? veiculos(vs) : [], locais: ls ? locais(ls) : [] };
 }
 
+const NOME = /\.(ddd|c1b|tgd|esm)$/i, MAXIMO = 4e6;
+/** Abre o arquivo escolhido: o do cartão, ou um .zip com um ou mais. De vários, vale o que tem a atividade mais nova. */
+export async function abrir(conteudo, nome) {
+  if (!ehZip(conteudo)) {
+    if (conteudo.byteLength > MAXIMO) throw new Error('Este arquivo não é de um cartão de condutor.');
+    return { leitura: lerCartao(conteudo), nome };
+  }
+  const l = await abrirZip(conteudo, n => NOME.test(n), MAXIMO);
+  if (!l.length) throw new Error('Este zip não tem nenhum arquivo de cartão de condutor (.ddd).');
+  let melhor = null, erro = null;
+  for (const { nome, dados } of l) {
+    try { const leitura = lerCartao(dados.buffer), t = [leitura.atos.at(-1).de, horaDoNome(nome) ?? 0]; if (!melhor || t[0] > melhor.t[0] || (t[0] === melhor.t[0] && t[1] > melhor.t[1])) melhor = { leitura, nome, t }; }
+    catch (e) { erro ??= e; }
+  }
+  if (!melhor) throw erro;
+  return { leitura: melhor.leitura, nome: melhor.nome };
+}
+
 /** Junta as atividades em jornadas, separadas por 7 h ou mais sem trabalho (um repouso de 8:53 ainda separa; as 3 h do 3 + 9, não). */
 export function jornadas({ atos, veiculos: vs, locais: ls }) {
   const js = [];
@@ -134,23 +156,33 @@ function repousoDe(j) {
   return pausa >= 180 ? 'd39' : 'd9';
 }
 
+/** O último momento que o próprio arquivo mostra: até aí se sabe, depois não. */
+function ultimoSinal({ atos, veiculos: vs, locais: ls }, agora) {
+  return Math.min(agora, Math.max(atos.at(-1).de, ...vs.slice(-3).flatMap(v => [v.de, v.ate ?? 0]), ...ls.slice(-3).map(l => l.t)));
+}
+const PROVA = ['inicio', 'fim', 'conducao', 'martelos'];
+
 /**
- * Passa o cartão para as páginas. Não grava nada: devolve o que há para gravar.
- * Só preenche o que está vazio ou o que já tinha vindo do cartão. O que foi escrito à mão fica.
- * lido e agora em minutos UTC. "atual" = os blocos do último cartão trazido: um arquivo mais antigo só preenche vazios.
+ * Passa o cartão para as páginas. Não grava nada: devolve o que há para gravar. Traz todas as jornadas do cartão.
+ * Só preenche o que está vazio ou o que já tinha vindo do cartão. O que foi escrito à mão fica, mas a página
+ * guarda ao lado ("provado") o que o cartão mostra, para as contas não darem mais do que ele permite.
+ * lido e agora em minutos UTC; lido = null quando não se sabe. "atual" = os blocos do último cartão trazido:
+ * um arquivo mais antigo só preenche vazios.
  */
 export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
-  const js = jornadas(leitura);
+  // se o cartão começa a meio de uma jornada, essa fica de fora: não se sabe quando começou
+  const js = jornadas(leitura).filter((j, i) => i || j.de > leitura.atos[0].de);
   if (!js.length) throw new Error('O arquivo do cartão não tem jornadas.');
-  const data = j => R.instante(j.de).data, primeira = data(js[0]);
-  const ultima = js.at(-1), fresco = agora - lido <= 3 * 1440;
-  const fimAtos = leitura.atos.at(-1), ate = fimAtos.ate ?? (fimAtos.a === REP ? Math.max(lido, fimAtos.de) : fimAtos.de), antigo = !!atual && ate < atual.ate;
-  const desde = partida.data || R.somarDias(R.segundaDe(data(ultima)), -7);
+  const data = j => R.instante(j.de).data, primeira = data(js[0]), semHora = lido == null;
+  lido = Math.max(lido ?? 0, ultimoSinal(leitura, agora));
+  const ultima = js.at(-1), fresco = agora - lido <= 3 * 1440, trabalho = leitura.atos.filter(x => x.a >= TRAB && x.ate != null);
+  const fimAtos = leitura.atos.at(-1), ate = fimAtos.ate ?? (fimAtos.a === REP ? Math.max(lido, fimAtos.de) : fimAtos.de);
+  // também compara o último trabalho: a data de um arquivo copiado ou renomeado não diz quando o cartão foi lido
+  const antigo = !!atual && (ate < atual.ate || (trabalho.at(-1)?.ate ?? 0) < (atual.t.at(-1)?.[1] ?? 0));
   const mapa = new Map(dias.map(d => [R.idDe(d), d])), mudadas = new Map(), usados = new Set();
-  const r = { novas: 0, completadas: 0, diferentes: 0 };
+  const r = { novas: 0, completadas: 0, diferentes: 0, divergentes: 0, semHora: semHora && !js.at(-1).aberta && lido - js.at(-1).ate < 420 };
   for (const j of js) {
     const dia = data(j);
-    if (dia < desde) continue;
     const hora = R.instante(j.de).hora, fechada = !j.aberta && (j.repouso != null || lido - j.ate >= 420);
     if (antigo && !fechada) continue; // nessa altura a jornada ia a meio: já há dados mais novos
     // a 2.ª página do dia só serve se a 1.ª já for de uma jornada que acabou antes desta: senão seria a mesma jornada, contada duas vezes
@@ -172,28 +204,43 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
       dc[k] = novo;
     }
     if (j.condutores === 2 && d.condutores !== 2 && !velha) d.condutores = 2;
-    if (!mudou) continue;
-    d.doCartao = dc;
+    const provado = { ...d.provado };
+    for (const k of PROVA) if (v[k] !== '' && !(antigo && provado[k])) provado[k] = v[k];
+    const outraProva = PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
+    if (!mudou && !outraProva) continue;
+    d.doCartao = dc; d.provado = provado;
     mudadas.set(id, d);
-    if (velha) r.completadas++; else r.novas++;
+    if (!velha) r.novas++; else if (mudou) r.completadas++;
+    if (velha && outraProva && R.divergencias(d)?.em.includes('trabalho')) r.divergentes++;
   }
-  // Ponto de partida: só se faltar, se o cartão for recente e se ele cobrir a semana de trás.
-  const semAntes = R.somarDias(desde, -7);
+  // Ponto de partida: a primeira segunda-feira que tem no cartão a semana de trás inteira. Só se faltar e se o cartão
+  // for recente: com um arquivo velho faltariam dias nesta semana, e o saldo sairia maior do que o real.
+  const desde = R.somarDias(R.segundaDe(primeira), 14), semAntes = R.somarDias(desde, -7);
   let novaPartida = null;
-  if (!partida.data && !antigo && fresco && primeira < semAntes) {
+  if (!partida.data && !antigo && fresco && desde <= R.somarDias(R.segundaDe(data(ultima)), -7)) {
     const antes = js.filter(j => data(j) < desde);
     let red = 0;
     for (const j of [...antes].reverse()) { const x = repousoDe(j); if (x[0] === 's') break; if (x === 'd9') red++; }
     novaPartida = { data: desde, semana: '00:00', anterior: hm(antes.filter(j => data(j) >= semAntes).reduce((n, j) => n + j.conducao, 0)), dez: 0, reduzidos: Math.min(3, red) };
   }
   const corte = ate - 60 * 1440;
-  const cartao = { de: Math.max(corte, leitura.atos[0].de), ate, t: leitura.atos.filter(x => x.a >= TRAB && x.ate != null && x.ate > corte).map(x => [x.de, x.ate]) };
-  return { ...r, paginas: [...mudadas.values()], partida: novaPartida, cartao: antigo ? null : cartao, antigo, desde, fresco, ultima: ultima.ate };
+  const cartao = { de: Math.max(corte, leitura.atos[0].de), ate, t: trabalho.filter(x => x.ate > corte).map(x => [x.de, x.ate]) };
+  return { ...r, paginas: [...mudadas.values()], partida: novaPartida, cartao: antigo ? null : cartao, antigo, fresco, ultima: ultima.ate };
 }
 
-/** Quando o cartão foi lido, em minutos UTC. O nome de costume é C_AAAAMMDD_HHMM_…; sem ele, vale a data do arquivo. */
-export function lidoEm(nome, modificado, agora) {
-  const m = /C_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(nome ?? '');
-  const t = m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) / 6e4 : Math.floor((modificado || agora * 6e4) / 6e4);
-  return Math.min(t, agora);
+/** A data e a hora escritas no nome, como se fossem UTC: C_AAAAMMDD_HHMM_… ou NÚMERO_AAAAMMDD_HHMMSS_vu. */
+function horaDoNome(nome) {
+  const m = /(?:^|[_-])(20\d\d)(\d\d)(\d\d)[_-](\d\d)([0-5]\d)(?:[0-5]\d)?(?!\d)/.exec(nome ?? '');
+  if (!m || +m[4] > 23 || !R.dataValida(`${m[1]}-${m[2]}-${m[3]}`)) return null;
+  return Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) / 6e4;
+}
+/**
+ * Quando o cartão foi lido, em minutos UTC, ou null se o nome não o diz: a data do arquivo muda ao copiar e não serve.
+ * O nome leva a hora do celular, que ao ler podia estar noutro país. Conta a mais cedo das possíveis (1 h à frente de
+ * Portugal, ou a diferença deste celular): assim o repouso nunca parece maior do que foi.
+ */
+export function lidoEm(nome, modificado, agora, desvio = t => -new Date(t * 6e4).getTimezoneOffset()) {
+  const t = horaDoNome(nome);
+  if (t == null) return null;
+  return Math.min(t - Math.max(R.desvioLisboa(t) + 60, desvio(t)), agora, modificado > 0 ? Math.floor(modificado / 6e4) : Infinity);
 }

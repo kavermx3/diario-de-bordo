@@ -1,7 +1,7 @@
 import * as R from './regras.js';
 import * as D from './dados.js';
 import * as F from './fotos.js';
-import { lerCartao, trazer, lidoEm } from './cartao.js';
+import { abrir, trazer, lidoEm } from './cartao.js';
 import { pdfDia, pdfTabela, dataLonga, dataCurta, REPOUSO } from './pdf.js';
 
 // ---------- peças ----------
@@ -140,7 +140,28 @@ const diasSemCopia = () => {
 // ---------- fotos dos CMR ----------
 let enderecos = []; // endereços temporários das imagens na tela
 const imagem = f => { const u = URL.createObjectURL(f.arquivo); enderecos.push(u); return u; };
-const nomeFoto = f => F.nome(f, D.ler(f.pagina)?.cmrs[f.cmr]?.numero);
+const nomeFoto = f => F.nome(f, D.ler(f.pagina)?.cmrs);
+const codigoNovo = () => crypto.randomUUID().slice(0, 13);
+/** O código do CMR nasce com a primeira foto. Grava na página guardada e deixa-o também na que está na tela. */
+function codigoDoCmr(id, dia, i) {
+  const d = structuredClone(D.ler(id) ?? dia), c = d.cmrs[i] ?? dia.cmrs[i];
+  if (!c.id) { c.id = codigoNovo(); D.gravar(d); } else if (!D.ler(id)) D.gravar(d);
+  if (dia.cmrs[i]) dia.cmrs[i].id = c.id;
+  return c.id;
+}
+/** Fotos da versão anterior, ligadas pela posição: passam a ter o código do CMR. */
+async function ligarFotosAntigas() {
+  for (const f of F.semCodigo()) {
+    const p = D.ler(f.pagina), d = p && structuredClone(p), c = d?.cmrs[f.cmr];
+    if (c && !c.id) { c.id = codigoNovo(); D.gravar(d, true); }
+    await F.ligar(f, c?.id ?? codigoNovo());
+  }
+}
+/** Desfazer que pode falhar: não se perde nada e dá para tentar outra vez. */
+const desfazendo = acao => () => {
+  try { acao(); desenhar(); }
+  catch (e) { console.error(e); desenhar(); avisar('Não consegui desfazer, mas nada se perdeu. Tente outra vez.', desfazendo(acao), 'Tentar outra vez', true); }
+};
 const quandoFoto = f => { const q = R.instante(f.feita); return `${curta(q.data)} às ${q.hora}`; };
 
 function tirarFoto(id, dia, cmr, camera) {
@@ -149,8 +170,7 @@ function tirarFoto(id, dia, cmr, camera) {
     if (!f) return;
     avisar('Guardando a foto…', null, null, true);
     try {
-      if (!D.ler(id)) D.gravar(dia); // a foto precisa de uma página
-      const nova = await F.juntar(id, cmr, f);
+      const nova = await F.juntar(id, codigoDoCmr(id, dia, cmr), f); // também cria a página, se ainda não houver
       desenhar();
       avisar('Foto guardada neste celular.', () => enviarFotos([nova]), 'Enviar para o Drive');
     } catch (e) { console.error(e); avisar(e.name === 'QuotaExceededError' ? 'Não há espaço no celular para guardar a foto.' : e.message || 'Não consegui guardar a foto.', () => {}, 'Entendi', true); }
@@ -160,15 +180,25 @@ function tirarFoto(id, dia, cmr, camera) {
 }
 /** O Android só aceita 10 arquivos de cada vez. */
 async function enviarFotos(fotos) {
-  const lote = fotos.slice(0, 10), arqs = lote.map(f => new File([f.arquivo], nomeFoto(f), { type: 'image/jpeg' }));
+  const lote = fotos.slice(0, 10), arqs = lote.map(f => new File([f.arquivo], nomeFoto(f), { type: 'image/jpeg' })), entregues = [], baixadas = [];
   try {
-    if (celular && navigator.canShare?.({ files: arqs })) await navigator.share({ files: arqs });
-    else for (const a of arqs) await entregar(a, a.name, a.type);
-    await F.marcarEnviadas(lote);
+    if (celular && navigator.canShare?.({ files: arqs })) { await navigator.share({ files: arqs }); entregues.push(...lote); }
+    else for (const [i, a] of arqs.entries()) {
+      const r = await entregar(a, a.name, a.type);
+      if (r === 'cancelado') break;
+      (r === 'enviado' ? entregues : baixadas).push(lote[i]);
+    }
   } catch (e) { if (e.name === 'AbortError') return; console.error(e); return avisar('Não consegui enviar. As fotos continuam guardadas neste celular.', () => {}, 'Entendi', true); }
+  await anotarEnvio(entregues, baixadas);
+}
+/** Só fica "Enviada" a foto que foi mesmo entregue. A que caiu em Downloads espera que ele confirme. */
+async function anotarEnvio(entregues, baixadas) {
+  try { if (entregues.length) await F.marcarEnviadas(entregues); }
+  catch (e) { console.error(e); return avisar('As fotos foram entregues, mas o celular não deixou anotar. Vão continuar como por enviar.', () => {}, 'Entendi', true); }
   desenhar();
-  const falta = F.todas().filter(f => !f.enviada).length, n = lote.length;
-  avisar(`${n === 1 ? 'Foto entregue' : `${n} fotos entregues`} ao aplicativo que você escolheu.${falta ? ` Falta${falta === 1 ? '' : 'm'} ${falta}.` : ''}`);
+  const falta = F.todas().filter(f => !f.enviada).length, n = entregues.length, b = baixadas.length;
+  if (b) return avisar(`${b === 1 ? 'A foto ficou' : `${b} fotos ficaram`} em Downloads, neste aparelho. Ponha no Drive e depois confirme aqui.`, () => anotarEnvio(baixadas, []), b === 1 ? 'Já está no Drive' : 'Já estão no Drive', true);
+  if (n) avisar(`${n === 1 ? 'Foto entregue' : `${n} fotos entregues`} ao aplicativo que você escolheu.${falta ? ` Falta${falta === 1 ? '' : 'm'} ${falta}.` : ''}`);
 }
 function verFoto(f) {
   const d = h('dialog', { class: 'foto', onclose: () => d.remove() },
@@ -177,15 +207,15 @@ function verFoto(f) {
       h('button', { type: 'button', class: 'botao largo', onclick: () => d.close() }, 'Fechar'),
       h('button', { type: 'button', class: 'botao perigo largo', onclick: async () => {
         d.close();
-        try { await F.apagar([f]); } catch (e) { console.error(e); return avisar('Não consegui apagar a foto.'); }
-        desenhar(); avisar('Foto apagada.', async () => { await F.repor([f]); desenhar(); }, 'Desfazer');
+        if (!f.enviada && !await perguntar('Apagar esta foto?', 'Ela ainda não foi enviada: só existe neste celular.', 'Apagar')) return;
+        try { F.apagar([f]); } catch (e) { console.error(e); return avisar('Não consegui apagar a foto.'); }
+        desenhar(); avisar('Foto apagada.', desfazendo(() => F.repor([f])), 'Desfazer');
       } }, 'Apagar foto')));
   document.body.append(d); d.showModal();
 }
+const grelhaFotos = fs => fs.length ? h('div', { class: 'fotos' }, fs.map(f => h('button', { type: 'button', 'aria-label': `Ver a foto de ${quandoFoto(f)}`, onclick: () => verFoto(f) }, h('img', { src: imagem(f), alt: '', loading: 'lazy' }), h('span', {}, f.enviada ? 'Enviada' : 'Só no celular')))) : null;
 function fotosDoCmr(id, dia, i) {
-  const fs = F.doCmr(id, i);
-  return h('div', { class: 'pilha' },
-    fs.length ? h('div', { class: 'fotos' }, fs.map(f => h('button', { type: 'button', 'aria-label': `Ver a foto de ${quandoFoto(f)}`, onclick: () => verFoto(f) }, h('img', { src: imagem(f), alt: '', loading: 'lazy' }), h('span', {}, f.enviada ? 'Enviada' : 'Só no celular')))) : null,
+  return h('div', { class: 'pilha' }, grelhaFotos(F.doCmr(id, dia.cmrs[i])),
     h('div', { class: 'par' }, h('button', { type: 'button', class: 'botao leve', onclick: () => tirarFoto(id, dia, i, true) }, 'Tirar foto do CMR'),
       h('button', { type: 'button', class: 'botao', onclick: () => tirarFoto(id, dia, i, false) }, 'Pôr da galeria')));
 }
@@ -202,10 +232,7 @@ function topoData(titulo, sub, valor, ir, passo) {
 const topoSimples = t => $('#topo').replaceChildren(h('div', { class: 'linha-topo simples' }, h('h1', {}, t)));
 
 // ---------- trabalho noturno ----------
-const vizinhos = id => {
-  const l = D.todos().sort(R.porId);
-  return { antes: l.filter(d => R.idDe(d) < id).at(-1), depois: l.find(d => R.idDe(d) > id) };
-};
+const vizinhos = id => R.vizinhas(D.todos(), id);
 const curta = iso => dataCurta(iso).slice(0, 5);
 const horaDe = (abs, base) => { const q = R.instante(abs); return q.hora + (q.data === base ? '' : ` de ${curta(q.data)}`); };
 const dezH = R.fmtDuracao(R.LIMITES.noite);
@@ -275,7 +302,7 @@ function folhaPosso(dia) {
   const espera = p.esperas.length ? ` Se esperar até às ${p.esperas.map((e, i) => `${R.instante(e.ate).hora}, ${i ? '' : 'pode conduzir '}${f(e.resta)}`).join('; até às ')}.` : '';
   const avisos = p.avisos.map(a => h('p', { class: 'recado ambar' }, AVISO_POSSO[a.tipo](a)));
   if (p.falta) return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' }, '?'),
-    h('div', { class: 'pilha mais' }, h('p', { class: 'recado mal' }, `Não dá para dizer: falta a condução e os martelos de ${curta(p.falta.data)}. As 24 h dessa jornada só fecham às ${R.instante(p.falta.ate).hora} e contam juntas.${espera}`), avisos)];
+    h('div', { class: 'pilha mais' }, h('p', { class: 'recado mal' }, `Não dá para dizer: falta a condução${p.falta.soConducao ? '' : ' e os martelos'} de ${curta(p.falta.data)}. As 24 h dessa jornada só fecham às ${R.instante(p.falta.ate).hora} e contam juntas.${espera}`), avisos)];
   return [h('p', { class: 'rotulo' }, 'Ainda posso conduzir'), h('p', { class: 'numerao' + (p.resta <= 0 ? ' mal' : '') }, f(p.resta)),
     h('div', { class: 'pilha mais' },
       h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${espera}`), avisos,
@@ -287,7 +314,7 @@ function folhaPosso(dia) {
 function desfazerPagina(id, antes, depois, base = antes ?? R.paginaNova(id, [])) {
   const d = D.ler(id), igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   if (!d) return;
-  if (Object.keys(depois).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !F.daPagina(id).length)) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
+  if (Object.keys(depois).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !(F.daPagina(id).length || (!F.abriu() && d.cmrs.some(c => c.id))))) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
   const novo = structuredClone(d);
   for (const k of Object.keys(depois)) if (k !== 'alterado' && !igual(depois[k], base[k]) && igual(d[k], depois[k])) novo[k] = structuredClone(base[k]);
   D.gravar(novo);
@@ -314,15 +341,17 @@ function trazerDoCartao() {
     const f = arq.files[0]; arq.remove();
     if (!f) return;
     try {
-      if (f.size > 4e6) throw new Error('Este arquivo não é de um cartão de condutor.');
-      const agora = Math.floor(Date.now() / 6e4), r = trazer(lerCartao(await f.arrayBuffer()), { dias: D.todos(), partida: D.cfg().partida, lido: lidoEm(f.name, f.lastModified, agora), agora, atual: D.cartao() });
+      if (f.size > 30e6) throw new Error('Este arquivo não é de um cartão de condutor.');
+      const { leitura, nome } = await abrir(await f.arrayBuffer(), f.name);
+      const agora = Math.floor(Date.now() / 6e4), r = trazer(leitura, { dias: D.todos(), partida: D.cfg().partida, lido: lidoEm(nome, f.lastModified, agora), agora, atual: D.cartao() });
       const antes = r.paginas.map(d => [R.idDe(d), structuredClone(D.ler(R.idDe(d)))]), partida = D.cfg().partida, cartao = D.cartao();
       let depois = [], posta = null;
       const voltar = () => {
         // primeiro as que saem, para dar lugar às que voltam
         for (const nova of [true, false]) antes.forEach(([id, d], i) => { if (depois[i] && !d === nova) desfazerPagina(id, d, depois[i]); });
         if (r.partida && JSON.stringify(D.cfg().partida) === JSON.stringify(r.partida)) D.gravarCfg({ partida });
-        if (posta && D.cartao() === posta) D.gravarCartao(cartao);
+        // por conteúdo: ao voltar de outro aplicativo, tudo é lido outra vez
+        if (posta && JSON.stringify(D.cartao()) === JSON.stringify(posta)) D.gravarCartao(cartao);
         desenhar();
       };
       try {
@@ -333,7 +362,9 @@ function trazerDoCartao() {
       desenhar();
       const u = R.instante(r.ultima), n = (q, um, varios) => q ? `${q} ${q === 1 ? um : varios}` : '';
       avisar([`Cartão lido até ${curta(u.data)} às ${u.hora}.`, [n(r.novas, 'página nova', 'páginas novas'), n(r.completadas, 'atualizada', 'atualizadas'), n(r.diferentes, 'com hora diferente da sua, que não mexi', 'com hora diferente da sua, que não mexi')].filter(Boolean).join(', ') || 'Já estava tudo aqui',
-        r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'O arquivo é antigo para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
+        r.divergentes ? `${n(r.divergentes, 'página tem', 'páginas têm')} menos horas escritas do que o cartão: nas contas vale o cartão` : '',
+        r.semHora ? 'O nome do arquivo não diz quando foi lido: confira a hora do fim da última jornada' : '',
+        r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'Com este arquivo não dá para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
     } catch (e) { console.error(e); avisar(e.message, () => {}, 'Entendi', true); }
   } });
   document.body.append(arq); arq.click();
@@ -419,12 +450,17 @@ function telaDia(id) {
 
   // viagem e CMR
   const listaCmr = h('div', { class: 'pilha' });
+  const vazio = () => { const c = dia.cmrs.at(-1); return dia.cmrs.length > 1 && !c.numero.trim() && !c.reservas.trim() && !(c.id && (!F.abriu() || F.doCmr(id, c).length)); };
+  const tirar = h('button', { type: 'button', class: 'botao', onclick: () => { if (vazio()) { dia.cmrs.pop(); guardar(); } desenharCmr(); } }, 'Tirar o último, que está vazio');
+  const verTirar = () => { tirar.hidden = !vazio(); };
   const desenharCmr = focar => {
+    const soltas = F.soltas(id, dia.cmrs);
     listaCmr.replaceChildren(...dia.cmrs.map((c, i) => h('div', { class: 'pilha' },
-      campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); }, { placeholder: 'Número do documento' }),
-      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); }), fotosDoCmr(id, dia, i))),
+      campoTexto(dia.cmrs.length > 1 ? `CMR / Guia ${i + 1}` : 'CMR / Guia de transporte', c.numero, v => { c.numero = v; guardar(); verTirar(); }, { placeholder: 'Número do documento' }),
+      campoTexto('Reservas', c.reservas, v => { c.reservas = v; guardar(); verTirar(); }), fotosDoCmr(id, dia, i))),
       h('button', { type: 'button', class: 'botao leve', onclick: () => { dia.cmrs.push({ numero: '', reservas: '' }); guardar(); desenharCmr(true); } }, 'Juntar outro CMR'),
-      dia.cmrs.length > 1 && !dia.cmrs.at(-1).numero && !dia.cmrs.at(-1).reservas && !F.doCmr(id, dia.cmrs.length - 1).length ? h('button', { type: 'button', class: 'botao', onclick: () => { dia.cmrs.pop(); guardar(); desenharCmr(); } }, 'Tirar o último, que está vazio') : '');
+      tirar, soltas.length ? h('div', { class: 'pilha' }, h('p', { class: 'dica' }, 'Fotos de um CMR que já não está nesta página:'), grelhaFotos(soltas)) : '');
+    verTirar();
     if (focar) listaCmr.querySelectorAll('input')[dia.cmrs.length * 2 - 2].focus();
   };
   desenharCmr();
@@ -479,16 +515,19 @@ function telaDia(id) {
   relogio = refazer;
 }
 async function apagarDia(id) {
-  const copia = D.ler(id), fotos = F.daPagina(id);
-  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular${fotos.length ? `, com ${fotos.length === 1 ? 'a foto' : `as ${fotos.length} fotos`} do CMR` : ''}.`, 'Apagar')) return;
-  try { if (fotos.length) await F.apagar(fotos); } catch (e) { console.error(e); return avisar('Não consegui apagar as fotos. A página ficou como estava.'); }
+  await F.pronto();
+  const copia = D.ler(id), fotos = F.daPagina(id), sos = fotos.filter(f => !f.enviada).length;
+  if (!copia || !await perguntar('Apagar esta página?', `Tudo o que foi lançado em ${dataCurta(copia.data)}${copia.parte === 2 ? ', 2.ª jornada,' : ''} sai do celular${fotos.length ? `, com ${fotos.length === 1 ? 'a foto' : `as ${fotos.length} fotos`} do CMR` : ''}.${sos ? ` ${sos === 1 ? 'Uma foto ainda não foi enviada' : `${sos} fotos ainda não foram enviadas`}: só ${sos === 1 ? 'existe' : 'existem'} neste celular.` : ''}`, 'Apagar')) return;
+  try { if (fotos.length) F.apagar(fotos); } catch (e) { console.error(e); return avisar('Não consegui apagar as fotos. A página ficou como estava.'); }
   D.apagar(id); desenhar();
-  avisar('Página apagada.', async () => { D.gravar(copia); if (fotos.length) await F.repor(fotos); desenhar(); }, 'Desfazer');
+  avisar('Página apagada.', desfazendo(() => { if (fotos.length) F.repor(fotos); D.gravar(copia); }), 'Desfazer');
 }
 
 function painelConducao(dia, ate, semPrimeiro = false) {
   const p = D.cfg().partida, s = R.saldos(D.todos(), p, ate), sai = [];
-  const c = R.lerDuracao(dia?.conducao);
+  const c = dia && R.conducaoDe(dia), x = dia && R.divergencias(dia);
+  if (x?.em.includes('trabalho')) sai.push(h('p', { class: 'recado ambar' }, `O cartão mostra ${x.conducao} de condução e ${x.martelos} de martelos nesta jornada, mais do que está escrito aqui. Nas contas vale o cartão.`));
+  if (x?.em.includes('horas')) sai.push(h('p', { class: 'recado ambar' }, `No cartão, esta jornada começou às ${x.inicio}${x.fim ? ` e acabou às ${x.fim}` : ''}. Confira as horas escritas em cima.`));
   if (dia && c > R.LIMITES.diariaMax) sai.push(h('p', { class: 'recado mal' }, 'Passou das 10 h de condução num dia. Confira no tacógrafo.'));
   else if (dia && c > R.LIMITES.diaria) sai.push(h('p', { class: 'recado ambar' }, 'Conta como 10 h de condução.'));
   if (s.semana == null) {
@@ -595,7 +634,7 @@ function telaAjustes() {
       h('button', { type: 'button', class: 'botao largo', onclick: () => arq.click() }, 'Repor de uma cópia'), arq)),
     folha('Cartão do tacógrafo', h('div', { class: 'pilha' },
       h('p', { class: 'recado' }, D.cartao() ? `Último cartão lido: dados até ${horaDe(D.cartao().ate)}.` : 'Ainda não trouxe nenhum arquivo do cartão.'),
-      h('p', { class: 'dica' }, 'Escolha o arquivo do seu cartão de condutor (termina em .ddd). Horas, condução, martelos, Kms, matrícula e repousos entram sozinhos. O que você escreveu à mão não muda. O arquivo não sai do celular.'),
+      h('p', { class: 'dica' }, 'Escolha o arquivo do seu cartão de condutor: termina em .ddd, ou é o .zip que o TachoMobile exporta. Horas, condução, martelos, Kms, matrícula e repousos entram sozinhos. O que você escreveu à mão não muda. O arquivo não sai do celular.'),
       botaoCartao('botao cheio largo'))),
     folha('Ponto de partida', h('div', { class: 'pilha' },
       h('p', { class: 'dica' }, 'Preencha uma vez, com o que o tacógrafo mostra antes do primeiro dia lançado aqui. Se trouxer um arquivo recente do cartão, ele preenche isto.'),
@@ -659,7 +698,7 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { if (!document.hidden) relogio?.(); }, 30000);
 desenhar();
-F.iniciar().then(() => { if (F.todas().length) desenhar(); }).catch(e => console.error('Sem fotos:', e));
+F.abrir().then(ligarFotosAntigas).then(() => { if (F.todas().length) desenhar(); }).catch(e => console.error('Sem fotos:', e));
 if (diasSemCopia() > 7 && D.todos().length >= 3) avisar('Faz tempo que você não guarda uma cópia.', () => ir('ajustes'), 'Ver');
 navigator.storage?.persist?.();
 
