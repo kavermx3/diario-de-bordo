@@ -64,6 +64,8 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   const ler = tipo === 'hora' ? R.lerHora : R.lerDuracao, completar = dia ? R.completarDia : R.completar;
   // com menos de quatro algarismos pode ser o começo de outra hora ("3" de "0:30", "184" de "18:45"): só vale ao sair do campo
   let meio = false, chegou = false;
+  // as contas da hora antiga não ficam à vista. Nos totais ("acabou") só se acertam ao sair do campo, mesmo com os quatro algarismos
+  const esconder = sim => $('#tela').classList.toggle('a-meio', sim);
   const verificar = () => {
     const v = inp.value, n = v === '' ? null : ler(v), demais = dia && n > 24 * 60, mal = v !== '' && (n == null || demais);
     cx.classList.toggle('erro', mal); inp.setAttribute('aria-invalid', mal);
@@ -71,11 +73,11 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   };
   const inp = h('input', {
     id, class: 'txt hora', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '--:--', value: valor ?? '', 'aria-describedby': id + 'e',
-    oninput: () => { inp.value = R.formatarDigitado(inp.value); meio = inp.value.length < 5; if (!meio) mudou(inp.value); if (inp.value.length >= 4) verificar(); },
+    oninput: () => { inp.value = R.formatarDigitado(inp.value); meio = inp.value.length < 5; chegou = false; esconder(meio || !!acabou); if (!meio) mudou(inp.value); if (inp.value.length >= 4) verificar(); },
     onkeydown: e => { if (e.key === 'Enter') inp.blur(); },
     // já com uma hora escrita, o que ele digitar toma o lugar dela
     onfocus: () => { chegou = true; }, onclick: () => { if (chegou) { chegou = false; inp.select(); } },
-    onblur: () => { inp.value = completar(inp.value); if (meio) { meio = false; mudou(inp.value); } verificar(); acabou?.(); },
+    onblur: () => { inp.value = completar(inp.value); chegou = false; if (meio) { meio = false; mudou(inp.value); } verificar(); acabou?.(); esconder(false); },
   });
   cx.append(h('label', { htmlFor: id }, rotulo), inp);
   if (rodape) cx.append(rodape);
@@ -548,7 +550,7 @@ function telaDia(id) {
   };
 
   // contagem ao vivo
-  const vivo = h('section', { class: 'folha', hidden: true }), vivoContas = h('div');
+  const vivo = h('section', { class: 'folha', hidden: true }), vivoContas = h('div', { class: 'conta dizer' });
   const mesmo = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const totais = (campo, v) => {
     if (dia[campo] === v) return;
@@ -572,11 +574,11 @@ function telaDia(id) {
       d.fim = tirado; for (const k of ['kmChegada', 'chegada']) if (!d[k]) d[k] = antes[k];
       // com o trabalho já corrigido, volta tudo como o cartão tinha posto. Senão, é ele a dizer que acabou a essa hora: deixa de ser do cartão
       const doCartao = { ...structuredClone(d), repouso: d.repouso || antes.repouso, semanalHoras: d.semanalHoras || antes.semanalHoras, doCartao: antes.doCartao, provado: antes.provado };
-      if (R.tirarFimDoCartao(structuredClone(doCartao))) D.gravar(d);
+      if (R.tempoTrabalho(doCartao) > 1440 || R.tirarFimDoCartao(structuredClone(doCartao))) D.gravar(d);
       else {
         // o trabalho é o do cartão até ao fim: nada a confirmar
         if (antes.vivo) { if (antes.acerto) doCartao.acerto = antes.acerto; else delete doCartao.acerto; }
-        else doCartao.acerto = { em: R.jornada(doCartao).fim, total: R.tempoTrabalho(doCartao) };
+        else doCartao.acerto = { em: R.fimNasContas(doCartao), total: R.tempoTrabalho(doCartao) };
         D.gravar(doCartao);
       }
       desenhar();
@@ -615,7 +617,7 @@ function telaDia(id) {
 
   // amplitude
   const trilho = h('div', { class: 'trilho', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
-  const limites = h('div', { class: 'limites' }), recJornada = h('div', { class: 'pilha mais', 'aria-live': 'polite' });
+  const limites = h('div', { class: 'limites' }), recJornada = h('div', { class: 'pilha mais conta', 'aria-live': 'polite' });
   contas.push(() => {
     const j = R.jornadaSeguida(D.todos(), dia), agora = R.agoraAbs();
     const partes = [j.lim.a11, j.lim.a9 - j.lim.a11, j.lim.janela - j.lim.a9];
@@ -623,12 +625,13 @@ function telaDia(id) {
     let feito = j.amplitude ?? (aberta ? agora - (j.desde ?? j.inicio) : 0);
     trilho.classList.toggle('vazio', j.inicio == null);
     [...trilho.children].forEach((i, k) => { i.style.flex = `${partes[k]} 0 0`; i.style.setProperty('--cheio', Math.max(0, Math.min(1, feito / partes[k]))); feito -= partes[k]; });
-    const fim = j.fim == null ? null : Math.max(j.fim, R.fimNasContas(dia)); // nunca um repouso que acabe antes do que as contas dizem
+    // nunca um repouso que acabe antes do que as contas dizem. Se elas não sabem o fim, aqui também não
+    const nas = j.fim == null ? null : R.fimNasContas(dia), repouso = min => nas == null ? null : Math.max(j.fim, nas) + min;
     const quando = abs => { if (abs == null) return ['--:--', '']; const q = R.instante(abs); return [q.hora, q.data === data ? '' : ` de ${q.data.slice(8)}/${q.data.slice(5, 7)}`]; };
     const cel = (rot, abs, falta) => { const [hr, dd] = quando(abs); return h('div', {}, h('span', {}, rot), h('b', {}, hr), h('span', {}, falta ?? (dd ? dd.trim().replace('de ', 'dia ') : ' '))); };
     const falta = abs => aberta ? (abs > agora ? `faltam ${R.fmtDuracao(abs - agora)}` : `passou ${R.fmtDuracao(agora - abs)}`) : null;
     limites.replaceChildren(...(j.fim != null
-      ? [cel('Amplitude', null), cel('Repouso 9 h', fim + 540), cel('Repouso 11 h', fim + 660)]
+      ? [cel('Amplitude', null), cel('Repouso 9 h', repouso(540)), cel('Repouso 11 h', repouso(660))]
       : [cel(`${j.lim.a11 / 60} horas às`, j.ate11, falta(j.ate11)), cel(`${j.lim.a9 / 60} horas às`, j.ate9, falta(j.ate9)), cel(`${j.lim.janela / 60} horas às`, j.fimJanela)]));
     if (j.fim != null) limites.firstChild.children[1].textContent = R.fmtDuracao(j.amplitude);
     const rec = [];
@@ -647,7 +650,7 @@ function telaDia(id) {
     if (fuso) rec.push(h('p', { class: 'dica' }, fuso));
     segunda.hidden = parte === 2 || !!D.ler(data + '_2') || j.fim == null || R.instante(j.fim).data !== data;
     const ontem = vizinhos(id).antes;
-    if (ontem && j.inicio != null && !j.anterior) { const f = R.fimNasContas(ontem); if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
+    if (ontem && j.inicio != null && !j.anterior) { const f = R.fimNasContas(ontem); const i = j.desde ?? j.inicio; if (f != null && i > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(i - f)}`)); }
     recJornada.replaceChildren(...rec);
     recJornada.hidden = !rec.length;
   });
@@ -655,7 +658,7 @@ function telaDia(id) {
   const segunda = h('button', { type: 'button', class: 'botao leve mais', hidden: true, onclick: () => ir(`dia/${data}_2`) }, 'Comecei outra jornada neste dia');
   const partes = parte === 2 || D.ler(data + '_2') ? h('nav', { class: 'partes', 'aria-label': 'Jornadas deste dia' }, [data, data + '_2'].map((i, k) => h('a', { class: 'botao', href: '#/dia/' + i, 'aria-current': i === id ? 'page' : null }, `${k + 1}.ª jornada${D.ler(i)?.inicio ? `, ${D.ler(i).inicio}` : ''}`))) : null;
   const posso = h('section', { class: 'folha', hidden: true });
-  contas.push(() => { const p = folhaPosso(dia); posso.replaceChildren(...p); posso.hidden = !p.length; });
+  contas.push(() => { const p = folhaPosso(dia); posso.replaceChildren(h('div', { class: 'conta dizer' }, p)); posso.hidden = !p.length; });
   const fer = R.feriadosEm(data);
   const trazido = dia.trazidoDe && !D.ler(id) ? h('p', { class: 'dica' }, `Veículo e local vieram da página de ${dataCurta(dia.trazidoDe).slice(0, 5)}. Corrija só o que mudou.`) : null;
   const jornada = h('section', { class: 'folha argolas' }, h('h2', { class: 'so-leitor' }, 'Jornada'), partes,
@@ -663,7 +666,7 @@ function telaDia(id) {
     h('div', { class: 'par' + (fer.length ? ' mais' : '') },
       campoHora('Iniciei às', dia.inicio, v => mudar('inicio', v), { rodape: diaIni, agora: recentes && (() => marcarAgora('inicio', id)) }),
       campoHora('Terminei às', dia.fim, v => mudar('fim', v), { rodape: diaFim, agora: recentes && (() => marcarAgora('fim', id)) })),
-    h('div', { class: 'regua' }, trilho, limites), recJornada, segunda,
+    h('div', { class: 'regua conta' }, trilho, limites), recJornada, segunda,
     h('div', { class: 'mais' }, escolha('Condutores', [[1, '1 condutor'], [2, '2 condutores']], dia.condutores, v => { mudar('condutores', v, true); dupla.hidden = v !== 2; })));
   const dupla = h('div', { class: 'par mais', hidden: dia.condutores !== 2 }, campoTexto('Condutor 1', dia.condutor1, v => mudar('condutor1', v)), campoTexto('Condutor 2', dia.condutor2, v => mudar('condutor2', v)));
   jornada.append(dupla);
@@ -695,7 +698,7 @@ function telaDia(id) {
 
   // condução
   const painel = h('div', { class: 'pilha mais' });
-  contas.push(() => painel.replaceChildren(...pedirConfirmacao(dia, confirmarTotais), ...painelNoite(dia, data), ...painelConducao(dia, data)));
+  contas.push(() => painel.replaceChildren(...pedirConfirmacao(dia, confirmarTotais), h('div', { class: 'pilha conta dizer' }, painelNoite(dia, data), painelConducao(dia, data))));
 
   // repouso
   const horasSemanal = h('div', { class: 'mais', hidden: !R.ehSemanal(dia.repouso) }, campoHora('Horas de repouso semanal', dia.semanalHoras, v => mudar('semanalHoras', v), { tipo: 'duracao' }));
@@ -732,8 +735,8 @@ function telaDia(id) {
     folha('Extras', extras, h('div', { class: 'pilha mais' }, Object.values(detalhe))),
     folha('Notas', campoTexto('Escreva o que quiser', dia.notas, v => mudar('notas', v), { area: true, atual: () => dia.notas })),
     h('div', { class: 'acoes' },
-      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => salvar(id) }, 'Salvar'), linhaNuvem('dica'),
-      h('button', { type: 'button', class: 'botao largo', onclick: () => D.ler(id) ? pdfDoDia(D.ler(id)) : avisar('Preencha alguma coisa primeiro.') }, 'PDF deste dia'),
+      h('button', { type: 'button', class: 'botao cheio largo', onclick: () => { largarHora(); salvar(id); } }, 'Salvar'), linhaNuvem('dica'),
+      h('button', { type: 'button', class: 'botao largo', onclick: () => { largarHora(); if (D.ler(id)) pdfDoDia(D.ler(id)); else avisar('Preencha alguma coisa primeiro.'); } }, 'PDF deste dia'),
       D.ler(id) && h('button', { type: 'button', class: 'botao perigo largo', onclick: () => apagarDia(id) }, 'Apagar esta página')));
   refazer();
   relogio = refazer;
@@ -890,7 +893,7 @@ function paginaInicial() {
 /** Sai do campo da hora, se está num: guarda o que ia a meio. */
 function largarHora() { const c = document.activeElement; if (c?.matches('#tela input.hora')) c.blur(); }
 function desenhar(eventoDeRota) {
-  largarHora();
+  largarHora(); $('#tela').classList.remove('a-meio');
   const [, aba = '', arg] = location.hash.split('/');
   relogio = null; aberto = null; porRefazer = false;
   enderecos.splice(0).forEach(u => URL.revokeObjectURL(u));

@@ -123,6 +123,9 @@ input.txt::placeholder { color: var(--tinta-2); font-weight: 400; opacity: .75; 
 .bolas i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--borda-campo); }
 .bolas i.usada { background: var(--placa-fundo); border-color: var(--placa-fundo); }
 .bolas i.demais { background: var(--verm); border-color: var(--verm); }
+/* com uma hora a meio de ser escrita, as contas da antiga não ficam à vista, e nada muda de lugar */
+.conta { position: relative; } .a-meio .conta { visibility: hidden; }
+.a-meio .dizer::after { content: 'Quando acabar de escrever a hora, toque fora dela para ver a conta.'; visibility: visible; position: absolute; inset: 0 0 auto; font-weight: 600; }
 .numerao { font-size: 56px; line-height: 1; font-weight: 700; letter-spacing: -.03em; }
 .numerao.mal { color: var(--verm); }
 .numerao.frase { font-size: 24px; letter-spacing: 0; line-height: 1.2; }

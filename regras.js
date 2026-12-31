@@ -238,8 +238,8 @@ export function contado(dia) {
   const t = dia.acerto?.em >= j.fim ? dia.acerto.total : contar(dia, j, j.fim);
   return t > (tempoTrabalho(dia) ?? -1) ? t : null;
 }
-/** Os dois escritos, e não menos do que o cartão já provou: se são menos, não são os do tacógrafo. */
-const totaisEscritos = d => lerDuracao(d.conducao) != null && lerDuracao(d.martelos) != null && totalDe(d) >= (totalDe(prova(d)) ?? 0);
+/** Os dois escritos, e não menos do que o cartão já provou nem mais de 24 h: se são, não são os do tacógrafo. */
+const totaisEscritos = d => lerDuracao(d.conducao) != null && lerDuracao(d.martelos) != null && totalDe(d) >= (totalDe(prova(d)) ?? 0) && totalDe(d) <= DIA;
 /**
  * O acerto que resulta de escrever os totais, ou null. Mudar só um não confirma o outro: os dois têm de ser escritos
  * com menos de 15 minutos de diferença. "escritos" = { conducao, martelos }: quando cada um foi escrito. O acerto gasta-os:
@@ -478,10 +478,11 @@ export function periodo(dias, dia) {
  * "desde", "anterior" (a página de trás) e "parou" (os minutos entre as duas). desde = null: falta a hora do início da primeira.
  */
 export function jornadaSeguida(dias, dia) {
-  const j = jornada(dia), junto = periodo(dias, dia);
-  if (j.inicio == null || junto.length < 2) return j;
-  const a = jornada(paraContas(junto[0])).inicio, desde = a == null ? null : Math.min(a, j.inicio), amplitude = j.fim == null || desde == null ? null : j.fim - desde, { lim } = j;
-  const r = { ...j, desde, anterior: junto.at(-2), parou: paragem(paraContas(junto.at(-2)), paraContas(dia)) };
+  const j = jornada(dia), junto = periodo(dias, dia), so = junto.length < 2;
+  if (j.inicio == null) return j;
+  const a = jornada(paraContas(so ? dia : junto[0])).inicio, desde = a == null ? null : Math.min(a, j.inicio), amplitude = j.fim == null || desde == null ? null : j.fim - desde, { lim } = j;
+  if (so && desde === j.inicio) return j; // senão, o cartão mostra que começou antes do que está escrito
+  const r = { ...j, desde, ...(so ? {} : { anterior: junto.at(-2), parou: paragem(paraContas(junto.at(-2)), paraContas(dia)) }) };
   if (desde == null) return { ...r, ate11: null, ate9: null, fimJanela: null, amplitude: null, estado: 'aberta' };
   return { ...r, ate11: desde + lim.a11, ate9: desde + lim.a9, fimJanela: desde + lim.janela, amplitude,
     estado: amplitude == null ? 'aberta' : amplitude <= lim.a11 ? 'regular' : amplitude <= lim.a9 ? 'reduzido' : 'excedido' };

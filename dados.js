@@ -39,7 +39,7 @@ export function limparDia(bruto) {
     if (l.some(p => p[1] === bruto.pausaLida && p[1] !== null)) d.pausaLida = bruto.pausaLida;
   }
   if (Number.isFinite(bruto.voltou)) d.voltou = bruto.voltou; // a hora em que o cartão o mostrava a parar, quando ele disse que voltou
-  if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) {
+  if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 1440) {
     const { em, total, partes: p } = bruto.acerto;
     d.acerto = { em, total };
     // quando os dois totais foram escritos em minutos diferentes: [[minuto, condução], [minuto, martelos]]
