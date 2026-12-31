@@ -372,7 +372,8 @@ const AVISO_POSSO = {
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
   conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva ${a.fim ? 'a hora do fim, ' : ''}a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
-  reduzidos: a => `Contei como reduzido o repouso de ${a.datas.map(curta).join(', ')}: pelas horas escritas, não cabem 11 h, ou não dá para saber. Com três reduzidos, a amplitude é de 13 h. Confira o repouso ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}.`,
+  reduzidos: a => `Contei como reduzido o repouso de ${a.datas.map(curta).join(', ')}: pelas horas escritas, não cabem 11 h dentro das 24 h da jornada, ou falta uma hora. Com três reduzidos, a amplitude é de ${a.teto / 60} h. Confira as horas e o repouso ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}.`,
+  semanal: a => `${a.marcado ? `O repouso de ${curta(a.data)} está marcado como semanal, mas as horas escritas não mostram 24 h de paragem` : `Depois da jornada de ${curta(a.data)} houve 24 h ou mais de paragem. Se foi repouso semanal, marque-o nessa página`}: enquanto isso, os reduzidos de antes ainda contam, e a amplitude é de ${a.teto / 60} h.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
 const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`

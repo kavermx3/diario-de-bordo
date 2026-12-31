@@ -264,7 +264,9 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const visto = j.aberta ? Math.max(lido, sabidoAte(j)) : j.ate, mais = aMais(velha, j, visto);
     // se ele acabou depois do que o cartão mostra, o repouso começou aí. Trabalhou sem o cartão e não se sabe até quando: não se sabe o repouso
     const real = j.repouso != null && fimDele > j.ate + 5 && fimDele < j.ate + j.repouso ? { ...j, ate: fimDele, repouso: j.repouso - (fimDele - j.ate) } : fora ? { ...j, repouso: null } : { ...j };
-    // e se começou antes, as 24 h contam daí
+    // e acaba quando começou a jornada seguinte, que nas páginas pode ser antes do que o cartão mostra
+    if (real.repouso != null) for (const x of dias) { const i = R.idDe(x) === id ? null : R.jornada(x).inicio; if (i > real.ate && i < real.ate + real.repouso - 5) real.repouso = i - real.ate; }
+    // se começou antes, as 24 h contam daí
     const inicioDele = velha ? R.jornada(comInicio).inicio : null; if (inicioDele < j.de - 5 && inicioDele != null) real.de = inicioDele;
     const rep = repousoDe(real, fora || mais > 0 || (velha && Math.max(escritos(velha, j), velha.acerto?.total ?? 0) > j.conducao + j.martelos + 5));
     if (parou && fora && fimDele == null && !antigo) r.semFim = dia;
@@ -286,9 +288,9 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
       dc[k] = novo;
     }
     if (j.condutores === 2 && d.condutores !== 2 && !velha) d.condutores = 2;
-    const provado = { ...d.provado }; if (fora && !antigo) delete provado.fim;
+    const provado = { ...d.provado }, semProva = fora && !antigo && !!(dc.fim || provado.fim); if (semProva) { delete provado.fim; delete dc.fim; }
     for (const k of PROVA) if (v[k] !== '' && !(antigo && provado[k])) provado[k] = v[k];
-    const outraProva = PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
+    const outraProva = semProva || PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
     // a contagem ao vivo acerta-se pelo cartão. Já fechada: o total é o dele até onde ele chega.
     const aberta = j === ultima && !fechada && !d.fim && !antigo, em = aberta ? sabidoAte(j) : Math.max(j.ate, Math.min(sabe, R.jornada(d).fim ?? j.ate));
     // vale o cartão, mais o que ele confirmou além dele. Um acerto feito à mão mais tarde fica, se não for menos do que o cartão prova

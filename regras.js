@@ -424,6 +424,8 @@ function finsPossiveis(d) { const l = numDia(d.data) * DIA + lerHora(d.fim); ret
 // As páginas separam-se com 7 h ou mais de paragem, mas o repouso diário tem pelo menos 9 h (Reg. 561/2006, art. 4.º e 8.º).
 // Com menos, a condução do dia e a amplitude seguem da jornada anterior.
 
+/** Quando começou a última pausa até "ate": até aí de certeza que ainda não tinha acabado, mesmo que passe das 15 h. */
+const ultimaPausa = (d, ate) => Math.max(-Infinity, ...(d.pausas ?? []).map(p => p[0]).filter(p => p >= (jornada(d).inicio ?? -Infinity) && p <= ate));
 /**
  * Quanto parou entre duas jornadas seguidas, em minutos. Sem a hora do fim da primeira ou a do início da segunda, o máximo que
  * pode ter sido. Sem a do início da primeira não se sabe se o fim já foi no dia seguinte: conta que sim, se couber. null = não se sabe.
@@ -432,7 +434,7 @@ export function paragem(a, b) {
   const x = jornada(a), i = inicioMaisTarde(b);
   if (i == null || (x.inicio == null && x.fim == null)) return null;
   if (x.inicio == null) { const [hoje, amanha] = finsPossiveis(a); return i - (amanha <= i ? amanha : hoje); }
-  return i - (x.fim ?? x.inicio + (tempoTrabalho(a) ?? 0) + pausasFechadas(a, x.inicio, i));
+  return i - (x.fim ?? Math.max(x.inicio + (tempoTrabalho(a) ?? 0) + pausasFechadas(a, x.inicio, i), ultimaPausa(a, i)));
 }
 /** A hora do início ou, sem ela, a última a que pode ter começado para caberem o trabalho e as pausas até ao fim. A página é do dia em que começou. */
 function inicioMaisTarde(d) {
@@ -557,32 +559,42 @@ export function reduzidosUsados(dias, partida, ate) {
 }
 
 /**
- * Os reduzidos como entram em "quanto ainda posso": os marcados e também os que as horas das páginas mostram, ou não deixam saber,
- * quando o repouso está por marcar ou marcado como de 11 h que não cabem nas 24 h (30 h com 2 condutores) desde o início da
- * jornada. Devolve também os dias desses. n = null: falta o ponto de partida.
+ * Os reduzidos como entram em "quanto ainda posso". O que está marcado só vale se as horas das páginas o confirmarem:
+ * - repouso diário: tem de caber nas 24 h (30 h com 2 condutores) desde o início da jornada; se não cabe, ou falta uma hora, é reduzido;
+ * - semanal: recomeça a conta, mas só com 24 h de paragem. Sem estar marcado não recomeça: pode faltar uma página pelo meio.
+ * Devolve também os dias dos reduzidos que não estavam marcados e, em "semanal", a última paragem que podia recomeçar a conta e não
+ * recomeçou, com os reduzidos contados até aí. n = null: falta o ponto de partida.
  */
 function reduzidosPior(dias, partida, dia) {
-  const contam = dias.filter(d => temTrabalho(d) && idDe(d) < idDe(dia)).sort(porId), datas = [];
-  const n = reduzidosUsados(dias.filter(d => idDe(d) < idDe(dia)), partida, dia.data);
-  const horas = d => jornada(paraContas(d)), antes = d => contam.filter(x => idDe(x) < idDe(d)).at(-1);
+  const tras = dias.filter(d => idDe(d) < idDe(dia)).sort(porId), datas = [], horas = d => jornada(paraContas(d));
+  const antes = d => tras.filter(x => temTrabalho(x) && idDe(x) < idDe(d)).at(-1), d9 = l => l.filter(d => d.repouso === 'd9').length;
   // duas seguidas sem 9 h de repouso são uma só, mas só com as horas todas: na dúvida, cada página conta por si
   const comeco = d => { for (let a; (a = antes(d));) { const x = horas(a); if (x.inicio == null || x.fim == null || !(horas(d).inicio - x.fim < 540) || horas(d).inicio == null) break; d = a; } return d; };
-  for (let seg = comeco(dia); n != null;) {
-    const a = antes(seg); if (!a || !conta(a, partida) || ehSemanal(a.repouso)) break;
-    const primeira = comeco(a);
-    if (!['d9', 'd39'].includes(a.repouso) && !cabem11(primeira, a, seg)) datas.unshift(a.data);
-    seg = primeira;
+  let n = 0, semanal = null;
+  for (let seg = comeco(dia); ;) {
+    const a = antes(seg), entre = tras.filter(d => conta(d, partida) && idDe(d) < idDe(seg) && (!a || idDe(d) >= idDe(a)));
+    const parou = a ? paragemMinima(paraContas(a), paraContas(seg)) : Infinity, marcado = entre.some(d => ehSemanal(d.repouso));
+    if (marcado && parou >= LIMITES.semanalReduzido - 5) return { n, datas, semanal };
+    if (!a || !conta(a, partida)) { n += d9(entre); break; }
+    if (marcado || parou >= LIMITES.semanalReduzido) semanal ??= { data: a.data, marcado, n };
+    const primeira = comeco(a), marcados = d9([...tras.filter(d => conta(d, partida) && idDe(d) >= idDe(primeira) && idDe(d) < idDe(a)), ...entre]);
+    if (!d9(entre) && parou < LIMITES.semanalReduzido && !cabeRepouso(primeira, a, seg)) { datas.unshift(a.data); n++; }
+    n += marcados; seg = primeira;
   }
-  return { n: n == null ? null : n + datas.length, datas };
+  return { n: !partida?.data || partida.reduzidos == null || dia.data < partida.data ? null : n + partida.reduzidos, datas, semanal };
 }
-/** Entre a jornada que vai de "primeira" a "ultima" e a que começa em "seg" cabem 11 h de repouso? Já marcadas, só com 5 min de diferença é que não. */
-function cabem11(primeira, ultima, seg) {
-  const a = jornada(paraContas(primeira)), fim = jornada(paraContas(ultima)).fim, i = jornada(paraContas(seg)).inicio, marcado = ultima.repouso === 'd11';
-  // faltando uma hora, vale o que ele marcou, se não vier de trás sem 9 h de repouso nem a jornada já tiver passado das 13 h
-  if (a.inicio == null || fim == null) return marcado && primeira === ultima;
-  const resto = a.lim.janela - (fim - a.inicio);
-  if (i == null) return marcado && resto >= 655;
-  return i - fim >= LIMITES.semanalReduzido || Math.min(i - fim, resto) >= (marcado ? 655 : 660);
+/** O menos que pode ter parado entre duas jornadas: a primeira acabou o mais tarde possível (às 15 h, ou 21 h com 2 condutores, se não diz) e a segunda começou o mais cedo. */
+function paragemMinima(a, b) {
+  const x = jornada(a), i = jornada(b).inicio, cedo = i ?? utcDe(b.data, 0);
+  if (x.fim == null) return cedo - Math.max((x.inicio ?? utcDe(a.data, DIA - 1)) + x.lim.a9, ultimaPausa(a, i ?? Infinity));
+  if (x.inicio != null) return cedo - x.fim;
+  const [hoje, amanha] = finsPossiveis(a);
+  return cedo - (i == null || amanha <= i ? amanha : hoje);
+}
+/** Pelas horas, entre a jornada que vai de "primeira" a "ultima" e a que começa em "seg" cabe um repouso regular? Já marcado, com 5 min de folga. */
+function cabeRepouso(primeira, ultima, seg) {
+  const a = jornada(paraContas(primeira)), fim = jornada(paraContas(ultima)).fim, i = jornada(paraContas(seg)).inicio;
+  return a.inicio != null && fim != null && i != null && Math.min(i - fim, a.lim.janela - (fim - a.inicio)) >= ({ d39: 535, d11: 655 }[ultima.repouso] ?? 660);
 }
 
 const oQueFalta = d => ({ ...(semFim(d) ? { fim: true } : {}), conducao: porEscrever(d, 'conducao'), martelos: porEscrever(d, 'martelos') });
@@ -661,7 +673,7 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
     const tras = vizinhas(dias, idDe(junto[0])).antes, jt = tras && jornada(paraContas(tras));
     // conta-se que não passou das 15 h (21 h com 2 condutores): com 9 h depois disso, houve repouso. Mas enquanto o fim mais tarde
     // ainda cair nas últimas 24 h, falta saber que trabalho dessa está dentro delas: sempre, se os totais são só até meio
-    const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && i + jt.lim.a9;
+    const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && Math.max(i + jt.lim.a9, ultimaPausa(tras, primeiro));
     if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - maisTarde < 1080 || semFim(tras))))) falta = { data: tras.data, fim: true };
   }
   if (!falta?.inicio && !falta?.fim && (falta || l[0].ate)) {
@@ -681,7 +693,8 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   if (antes && porEscrever(antes, 'martelos') && incompleta(antes) && l.some(x => x.tipo === 'anterior' || x.tipo === 'semcartao')) avisos.push({ tipo: 'martelos', data: antes.data });
   if (s.semana == null) avisos.push({ tipo: 'partida' });
   // sem estes, a amplitude ainda podia ir às 15 h (21 h com 2 condutores)
-  if (red.n >= LIMITES.reduzidos && red.n - red.datas.length < LIMITES.reduzidos) avisos.push({ tipo: 'reduzidos', datas: red.datas });
+  if (red.n >= LIMITES.reduzidos && red.n - red.datas.length < LIMITES.reduzidos) avisos.push({ tipo: 'reduzidos', datas: red.datas, teto: j.lim.a11 });
+  if (red.n >= LIMITES.reduzidos && red.semanal?.n < LIMITES.reduzidos) avisos.push({ tipo: 'semanal', data: red.semanal.data, marcado: red.semanal.marcado, teto: j.lim.a11 });
   if (emFalta.length) avisos.push({ tipo: 'conducao', datas: [...new Set(emFalta.map(x => x.data))], fim: emFalta.some(x => x.semFim) });
   return { resta, falta, motivo: l[0], limites: l, esperas, avisos };
 }
