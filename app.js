@@ -56,6 +56,9 @@ function perguntar(titulo, texto, sim, nao = 'Cancelar', classe = 'botao perigo 
   });
 }
 
+/** Com uma hora a meio, as contas da antiga não ficam à vista. Voltam já refeitas: "guardar" espera 250 ms. */
+let mostrarContas;
+function esconder(sim, ja) { clearTimeout(mostrarContas); const muda = () => $('#tela').classList.toggle('a-meio', sim); if (sim || ja) muda(); else mostrarContas = setTimeout(muda, 300); }
 /** Campo de horas: digita-se 629 e aparece 6:29. "tipo" = hora (até 23:59) ou duracao. */
 function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, dia = false, acabou } = {}) {
   const id = 'c' + ++seq;
@@ -64,8 +67,7 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   const ler = tipo === 'hora' ? R.lerHora : R.lerDuracao, completar = dia ? R.completarDia : R.completar;
   // com menos de quatro algarismos pode ser o começo de outra hora ("3" de "0:30", "184" de "18:45"): só vale ao sair do campo
   let meio = false, chegou = false;
-  // as contas da hora antiga não ficam à vista. Nos totais ("acabou") só se acertam ao sair do campo, mesmo com os quatro algarismos
-  const esconder = sim => $('#tela').classList.toggle('a-meio', sim);
+  // nos totais ("acabou") as contas só se acertam ao sair do campo, mesmo com os quatro algarismos
   const verificar = () => {
     const v = inp.value, n = v === '' ? null : ler(v), demais = dia && n > 24 * 60, mal = v !== '' && (n == null || demais);
     cx.classList.toggle('erro', mal); inp.setAttribute('aria-invalid', mal);
@@ -585,6 +587,7 @@ function telaDia(id) {
     }, `Foi mesmo às ${tirado}`, true);
   };
   const confirmarTotais = () => {
+    largarHora(); if (!R.porConfirmar(dia, R.agoraAbs())) return refazer(); // o botão era dos totais de antes
     const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
     dia.acerto = a; digitado = { id }; guardar(true);
     avisar(`Certo: ${R.fmtDuracao(a.total)} de trabalho.`, () => {
@@ -666,7 +669,7 @@ function telaDia(id) {
     h('div', { class: 'par' + (fer.length ? ' mais' : '') },
       campoHora('Iniciei às', dia.inicio, v => mudar('inicio', v), { rodape: diaIni, agora: recentes && (() => marcarAgora('inicio', id)) }),
       campoHora('Terminei às', dia.fim, v => mudar('fim', v), { rodape: diaFim, agora: recentes && (() => marcarAgora('fim', id)) })),
-    h('div', { class: 'regua conta' }, trilho, limites), recJornada, segunda,
+    h('div', { class: 'regua conta dizer' }, trilho, limites), recJornada, segunda,
     h('div', { class: 'mais' }, escolha('Condutores', [[1, '1 condutor'], [2, '2 condutores']], dia.condutores, v => { mudar('condutores', v, true); dupla.hidden = v !== 2; })));
   const dupla = h('div', { class: 'par mais', hidden: dia.condutores !== 2 }, campoTexto('Condutor 1', dia.condutor1, v => mudar('condutor1', v)), campoTexto('Condutor 2', dia.condutor2, v => mudar('condutor2', v)));
   jornada.append(dupla);
@@ -698,7 +701,7 @@ function telaDia(id) {
 
   // condução
   const painel = h('div', { class: 'pilha mais' });
-  contas.push(() => painel.replaceChildren(...pedirConfirmacao(dia, confirmarTotais), h('div', { class: 'pilha conta dizer' }, painelNoite(dia, data), painelConducao(dia, data))));
+  contas.push(() => painel.replaceChildren(h('div', { class: 'pilha conta dizer' }, pedirConfirmacao(dia, confirmarTotais), painelNoite(dia, data), painelConducao(dia, data))));
 
   // repouso
   const horasSemanal = h('div', { class: 'mais', hidden: !R.ehSemanal(dia.repouso) }, campoHora('Horas de repouso semanal', dia.semanalHoras, v => mudar('semanalHoras', v), { tipo: 'duracao' }));
@@ -893,7 +896,7 @@ function paginaInicial() {
 /** Sai do campo da hora, se está num: guarda o que ia a meio. */
 function largarHora() { const c = document.activeElement; if (c?.matches('#tela input.hora')) c.blur(); }
 function desenhar(eventoDeRota) {
-  largarHora(); $('#tela').classList.remove('a-meio');
+  largarHora(); esconder(false, true);
   const [, aba = '', arg] = location.hash.split('/');
   relogio = null; aberto = null; porRefazer = false;
   enderecos.splice(0).forEach(u => URL.revokeObjectURL(u));

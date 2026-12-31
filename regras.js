@@ -270,11 +270,14 @@ export const limiteDoTrabalho = p => p.limites.find(l => !['dia', 'semana', 'bis
  */
 export const sobraCerta = (p, resta) => p?.falta || resta == null ? null : p ? Math.min(resta, limiteDoTrabalho(p).resta) : resta;
 
-/** A página com a hora do início e do fim que o cartão mostra, se a escrita for mais folgada e não estiver longe dela, ou se faltar a do início. */
+/** A página com a hora do início e do fim que o cartão mostra, se a escrita for mais folgada, por muito que seja, ou se faltar a do início. */
 function horasCertas(d) {
-  const c = prova(d), r = { ...d }, perto = 180, ini = lerHora(d.inicio), ini2 = lerHora(c.inicio);
-  if (ini2 != null && (ini == null || (ini2 < ini && ini - ini2 <= perto))) r.inicio = c.inicio;
-  if (lerHora(d.fim) != null && lerHora(c.fim) != null) { const a = jornada(r).fim, b = jornada({ ...r, fim: c.fim }).fim; if (b > a && b - a <= perto) r.fim = c.fim; }
+  const c = prova(d), r = { ...d }, ini = lerHora(d.inicio), ini2 = lerHora(c.inicio);
+  if (ini2 != null && (ini == null || ini2 < ini)) r.inicio = c.inicio;
+  if (lerHora(d.fim) == null) return r;
+  // com o início do cartão, o fim escrito cairia noutro dia: alguma das horas está errada, e não se sabe a do fim
+  if (ini != null && jornada(r).fim !== jornada(d).fim) return { ...r, fim: '' };
+  if (lerHora(c.fim) != null && jornada({ ...r, fim: c.fim }).fim > jornada(r).fim) r.fim = c.fim;
   return r;
 }
 /**
@@ -480,8 +483,9 @@ export function periodo(dias, dia) {
 export function jornadaSeguida(dias, dia) {
   const j = jornada(dia), junto = periodo(dias, dia), so = junto.length < 2;
   if (j.inicio == null) return j;
-  const a = jornada(paraContas(so ? dia : junto[0])).inicio, desde = a == null ? null : Math.min(a, j.inicio), amplitude = j.fim == null || desde == null ? null : j.fim - desde, { lim } = j;
-  if (so && desde === j.inicio) return j; // senão, o cartão mostra que começou antes do que está escrito
+  const a = jornada(paraContas(so ? dia : junto[0])).inicio, desde = a == null ? null : Math.min(a, j.inicio), { lim } = j;
+  const fim = j.fim == null ? null : Math.max(j.fim, jornada(horasCertas(dia)).fim ?? j.fim), amplitude = fim == null || desde == null ? null : fim - desde;
+  if (so && desde === j.inicio && fim === j.fim) return j; // senão, o cartão mostra que começou antes ou acabou depois do que está escrito
   const r = { ...j, desde, ...(so ? {} : { anterior: junto.at(-2), parou: paragem(paraContas(junto.at(-2)), paraContas(dia)) }) };
   if (desde == null) return { ...r, ate11: null, ate9: null, fimJanela: null, amplitude: null, estado: 'aberta' };
   return { ...r, ate11: desde + lim.a11, ate9: desde + lim.a9, fimJanela: desde + lim.janela, amplitude,
