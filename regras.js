@@ -121,6 +121,10 @@ export function ondeMarcar(campo, idTela, dias, agora) {
   const ult = dias.filter(d => jornada(d).inicio <= agora && jornada(d).inicio != null).sort(porId).at(-1), fim = ult && fimJa(jornada(ult), agora);
   if (fim != null && fim <= agora && agora - fim < 420)
     return { erro: `Você terminou às ${instante(fim).hora}, há ${fmtDuracao(agora - fim)}. Se foi só uma pausa, apague a hora do fim. Se é outra jornada, escreva a hora à mão.` };
+  // com a jornada ainda aberta, só nos primeiros 15 min é que o toque corrige o início: depois apagava o que já trabalhou
+  const aberta = ult && !ult.fim ? jornada(ult).inicio : null;
+  if (aberta != null && (ult.data === hoje ? agora - aberta > 15 : agora - aberta < 420))
+    return { erro: `A jornada que começou às ${instante(aberta).hora} está sem a hora do fim. Se já acabou, escreva essa hora e toque aqui outra vez. Se só voltou de uma pausa, não marque um início novo.` };
   const p1 = pagina(hoje), semFim = ult && !ult.fim && ult.data !== hoje ? ult.data : null;
   const id = p1?.inicio && jornada(p1).fim != null && fimJa(jornada(p1), agora) <= agora ? hoje + '_2' : hoje;
   return { id, semFim };
@@ -623,7 +627,7 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
     // conta-se que não passou das 15 h (21 h com 2 condutores): com 9 h depois disso, houve repouso. Mas enquanto o fim mais tarde
     // ainda cair nas últimas 24 h, falta saber que trabalho dessa está dentro delas: sempre, se os totais são só até meio
     const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && i + jt.lim.a9;
-    if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - i < DIA + 540 || semFim(tras))))) falta = { data: tras.data, fim: true };
+    if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - maisTarde < 1080 || semFim(tras))))) falta = { data: tras.data, fim: true };
   }
   if (!falta?.inicio && !falta?.fim && (falta || l[0].ate)) {
     const horas = [...(antes ? [jornada(antes).inicio] : []), ...(cartao?.t ?? []).map(x => x[0])].filter(b => b != null && b < j.inicio).map(b => b + DIA);

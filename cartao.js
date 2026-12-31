@@ -167,15 +167,16 @@ const sabidoAte = j => j.aberta ? Math.max(j.ate, j.atos.at(-1).de) : j.ate;
 /**
  * As pausas de uma jornada seguida ao vivo: até onde o cartão sabe, valem as dele; daí em diante, as marcadas no aplicativo.
  * Uma pausa que ficou aberta e que o cartão mostra que já acabou deixa de travar a contagem, mesmo com o fim já posto.
- * tarde = o arquivo foi trazido bem depois de lido: entretanto pode ter voltado ao trabalho.
+ * tarde = o arquivo foi trazido bem depois de lido: entretanto pode ter voltado ao trabalho. anterior = até onde ia o cartão que já
+ * cá estava: a pausa que ficou fechada nessa leitura não foi ele que a marcou, e esta mostra mais.
  */
-function pausasCertas(j, marcadas, ate, terminou, tarde) {
+function pausasCertas(j, marcadas, ate, terminou, tarde, anterior) {
   const l = [], sabe = sabidoAte(j);
   let antes = j.de;
   for (const x of j.atos) if (x.a >= TRAB) { if (x.de > antes) l.push([antes, x.de]); antes = Math.max(antes, x.ate ?? x.de); }
   if (sabe > antes) l.push([antes, sabe]);
   // 5 min de folga: o toque no celular e o tacógrafo nunca batem certo. Se o cartão mostra que recomeçou depois do toque, não há folga
-  const depois = (marcadas ?? []).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
+  const depois = (marcadas ?? []).filter(([a, b]) => !(a === sabe && b === anterior && anterior < ate)).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
   // se o cartão já mostra repouso e ele não terminou, está em pausa desde aí. Trazido tarde, só se sabe até à leitura
   return [...l, ...(depois.length || terminou || j.aberta || ate <= sabe ? depois : [[sabe, tarde ? ate : null]])];
 }
@@ -246,8 +247,10 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const total = j.conducao + j.martelos; // um acerto feito à mão mais tarde só vale se não for menos do que o cartão prova
     if ((aberta || velha?.vivo || (velha && !velha.fim) || (parcial && !aMao)) && !(d.acerto?.em >= em && d.acerto.total >= total)) { d.acerto = { em, total }; mudou = true; }
     if ((aberta || (parcial && !aMao)) && !d.vivo) { d.vivo = true; mudou = true; } // daí até ao fim conta tudo como trabalho, até ele escrever os dois totais
-    if (aberta || (velha?.vivo && d.pausas)) { const p = pausasCertas(j, d.pausas, ate, !aberta, tarde); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
-    if (aberta && !j.aberta && tarde && !(d.pausas ?? []).some(([, b]) => b == null || b > Math.max(ate, j.ate))) r.parado = { id, desde: j.ate };
+    if (aberta || (velha?.vivo && d.pausas)) { const p = pausasCertas(j, d.pausas, ate, !aberta, tarde, atual?.ate); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
+    // se a página já tem mais trabalho do que o cartão, está visto que voltou
+    const mais = (R.tempoTrabalho(d) ?? 0) > total || (d.acerto?.em > j.ate && d.acerto.total > total);
+    if (aberta && !j.aberta && tarde && !mais && !(d.pausas ?? []).some(([, b]) => b == null || b > Math.max(ate, j.ate))) r.parado = { id, desde: j.ate };
     if (!mudou && !outraProva) continue;
     d.doCartao = dc; d.provado = provado;
     mudadas.set(id, d);

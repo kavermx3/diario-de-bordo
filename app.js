@@ -481,7 +481,7 @@ function trazerDoCartao() {
       if (r.parado && await perguntar(`Você parou às ${R.instante(r.parado.desde).hora}`, `É o que o cartão mostra na jornada de ${curta(D.ler(r.parado.id).data)}. Depois disso, voltou a trabalhar?`, 'Não, fiquei parado', 'Sim, voltei', 'botao largo')) {
         const { id, desde } = r.parado, d = D.ler(id);
         if (!d) return;
-        const era = structuredClone(d), novo = ficouParado(d, desde, R.agoraAbs(), D.todos().some(x => R.jornada(x).inicio > desde));
+        const era = structuredClone(d), novo = ficouParado(d, desde, R.agoraAbs(), D.todos().some(x => R.idDe(x) !== id && R.jornada(x).inicio > desde));
         try { D.gravar(novo); } catch (e) { console.error(e); throw new Error('O celular não deixou guardar a sua resposta. Escreva a hora do fim nessa página.'); }
         // "Desfazer" também tira esta resposta
         const i = antes.findIndex(([x]) => x === id);
