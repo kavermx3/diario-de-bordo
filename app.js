@@ -388,12 +388,23 @@ const AVISO_POSSO = {
   semanal: a => `${a.marcado ? `O repouso de ${curta(a.data)} está marcado como semanal, mas as horas escritas não mostram 24 h de paragem` : `Depois da jornada de ${curta(a.data)} houve 24 h ou mais de paragem. Se foi repouso semanal, marque-o nessa página`}: enquanto isso, os reduzidos de antes ainda contam, e a amplitude é de ${a.teto / 60} h.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
-const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
+const textoFalta = x => x.cartao ? `a hora do início de ${curta(x.data)} não bate com o cartão. Na página está ${x.escrito}, e o cartão mostra ${x.cartao}. Qual é a certa?`
+  : x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
   : x.fim ? `falta a hora do fim da jornada de ${curta(x.data)}. Sem ela, não sei se você teve 9 h de repouso.`
   : `${x.conducao ? `falta a condução${x.martelos ? ' e os martelos' : ''}` : 'faltam os martelos'} de ${curta(x.data)}${x.martelos ? ' (se não houve martelos, escreva 0:00)' : ''}. As 24 h dessa jornada só fecham às ${R.instante(x.ate).hora} e contam juntas.`;
 const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
 const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return c === R.instante(abs).hora ? '' : ` (${c} no celular)`; };
+/** O início escrito e o do cartão não batem, por mais de 3 h: fica o que ele disser. Se for o escrito, o cartão deixa de contar para esta hora. */
+function acertarInicio({ id, data, escrito, cartao }, doCartao) {
+  largarHora();
+  const d = structuredClone(D.ler(id)), antes = structuredClone(d);
+  if (d?.inicio !== escrito) return desenhar();
+  if (doCartao) d.inicio = cartao;
+  else for (const k of ['provado', 'doCartao']) if (d[k]) delete d[k].inicio;
+  D.gravar(d); desenhar();
+  avisar(`Certo: a jornada de ${curta(data)} começou às ${doCartao ? cartao : escrito}.`, () => { desfazerPagina(id, antes, d); desenhar(); }, 'Desfazer');
+}
 /** Quanto falta para parar de trabalhar, contado ao vivo. */
 function folhaVivo(dia) {
   const agora = R.agoraAbs(), feito = R.trabalhoAoVivo(dia, agora), f = R.fmtDuracao, p = feito != null && possoAgora(dia);
@@ -402,7 +413,9 @@ function folhaVivo(dia) {
   const linha = (a, b) => h('div', { class: 'contador' }, h('span', {}, a), h('b', {}, b));
   const estado = pausa != null ? `Em pausa desde as ${horaDe(pausa, base)}. ` : '';
   const sai = [h('p', { class: 'rotulo' }, 'Ainda posso trabalhar')];
-  if (p.falta) sai.push(h('p', { class: 'numerao' }, '?'), h('p', { class: 'recado mal' }, `${estado}Não dá para dizer: ${textoFalta(p.falta)}`));
+  if (p.falta) sai.push(h('p', { class: 'numerao' }, '?'), h('p', { class: 'recado mal' }, `${estado}Não dá para dizer: ${textoFalta(p.falta)}`),
+    ...(p.falta.cartao ? [h('button', { type: 'button', class: 'botao cheio largo', onclick: () => acertarInicio(p.falta, true) }, `Comecei às ${p.falta.cartao}, como no cartão`),
+      h('button', { type: 'button', class: 'botao largo', onclick: () => acertarInicio(p.falta, false) }, `Comecei mesmo às ${p.falta.escrito}`)] : []));
   else sai.push(h('p', { class: 'numerao' + (l.resta <= 0 ? ' mal' : '') }, f(Math.max(0, l.resta))),
     h('p', { class: 'recado' + (l.resta <= 0 ? ' mal' : l.resta <= 60 ? ' ambar' : '') }, l.resta <= 0
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`

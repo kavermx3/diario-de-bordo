@@ -270,19 +270,22 @@ export const limiteDoTrabalho = p => p.limites.find(l => !['dia', 'semana', 'bis
  */
 export const sobraCerta = (p, resta) => p?.falta || resta == null ? null : p ? Math.min(resta, limiteDoTrabalho(p).resta) : resta;
 
-/** A página com a hora do início e do fim que o cartão mostra, se a escrita for mais folgada, por muito que seja, ou se faltar a do início. */
+/**
+ * A página com as horas que o cartão mostra, se as escritas forem mais folgadas ou se faltar a do início. Se o cartão já o mostra a
+ * trabalhar antes do início escrito, o escrito está errado. O dia em que o fim cai depende do início: vale o mais tarde.
+ */
 function horasCertas(d) {
-  const c = prova(d), r = { ...d }, ini = lerHora(d.inicio), ini2 = lerHora(c.inicio);
+  const c = prova(d), r = { ...d }, ini = lerHora(d.inicio), ini2 = lerHora(c.inicio), fimCom = (inicio, fim) => jornada({ ...d, inicio, fim }).fim;
   if (ini2 != null && (ini == null || ini2 < ini)) r.inicio = c.inicio;
   if (lerHora(d.fim) == null) return r;
-  // o dia em que o fim cai depende do início. Vale o mais tarde: com as horas escritas, com o início do cartão, ou com as duas do cartão
-  const dele = ini2 == null ? d.inicio : c.inicio, casos = [[ini == null ? dele : d.inicio, d.fim], [dele, d.fim], [dele, c.fim]].filter(x => lerHora(x[1]) != null).map(([inicio, fim]) => ({ inicio, fim, em: jornada({ ...d, inicio, fim }).fim }));
-  const certo = casos.reduce((x, y) => y.em > x.em ? y : x);
-  r.fim = certo.fim;
-  if (jornada(r).fim === certo.em) return r;
-  // do início mais cedo a esse fim são 24 h ou mais: uma das horas escritas está errada. Se é a do início, vale a do cartão; senão, não se sabe o fim
-  return certo === casos[0] ? { ...r, fim: '' } : { ...r, inicio: certo.inicio };
+  const dele = ini2 == null ? r.inicio : c.inicio, meu = Math.max(fimCom(r.inicio, d.fim), fimCom(dele, d.fim)), outro = lerHora(c.fim) == null ? null : fimCom(dele, c.fim);
+  if (outro > meu) r.fim = c.fim;
+  // do início escrito a esse fim são 24 h ou mais: está errado, vale o do cartão
+  if (jornada(r).fim !== Math.max(meu, outro)) r.inicio = c.inicio;
+  return r;
 }
+/** Escreveu que começou mais de 3 h antes do que o cartão mostra: ou trabalhou sem o cartão, ou é engano. Só ele sabe. */
+export const inicioDuvidoso = d => { const a = lerHora(d.inicio), b = lerHora(prova(d).inicio); return a != null && b != null && b - a > 180; };
 /**
  * O fim que veio do cartão deixa de valer se ele escreveu mais trabalho do que o cartão mostra: esse trabalho foi sem o cartão, e pode
  * ter sido depois. Tira da página o fim e o que o cartão disse desse fim. Não conta o que ele já tinha confirmado antes dessa hora,
@@ -486,8 +489,8 @@ export function periodo(dias, dia) {
 export function jornadaSeguida(dias, dia) {
   const j = jornada(dia), junto = periodo(dias, dia), so = junto.length < 2;
   if (j.inicio == null) return j;
-  const a = jornada(paraContas(so ? dia : junto[0])).inicio, desde = a == null ? null : Math.min(a, j.inicio), { lim } = j;
-  const fim = j.fim == null ? null : Math.max(j.fim, jornada(horasCertas(dia)).fim ?? j.fim), amplitude = fim == null || desde == null ? null : fim - desde;
+  const certa = jornada(horasCertas(dia)), a = jornada(paraContas(so ? dia : junto[0])).inicio, desde = a == null ? null : Math.min(a, certa.inicio), { fim } = certa, { lim } = j;
+  const amplitude = fim == null || desde == null ? null : fim - desde;
   if (so && desde === j.inicio && fim === j.fim) return j; // senão, o cartão mostra que começou antes ou acabou depois do que está escrito
   const r = { ...j, desde, ...(so ? {} : { anterior: junto.at(-2), parou: paragem(paraContas(junto.at(-2)), paraContas(dia)) }) };
   if (desde == null) return { ...r, ate11: null, ate9: null, fimJanela: null, amplitude: null, estado: 'aberta' };
@@ -521,7 +524,8 @@ const conta = (dia, partida) => !partida?.data || dia.data >= partida.data;
 const incerta = (a, b) => { const x = jornada(a); return (x.inicio == null || x.fim == null || jornada(b).inicio == null) && numDia(b.data) - numDia(a.data) <= 2; };
 /**
  * Soma de uma semana (segunda a domingo), até "ate" inclusive. total = null quando falta informação.
- * "pior": nos dias de 10 h ("dez") conta também os que podem ter sido e não dá para saber, com o mais que podem ter conduzido.
+ * "pior": nos dias de 10 h ("dez") conta também os que podem ter sido e não dá para saber, com o mais que podem ter conduzido. E duas
+ * jornadas de mais de 9 h contam duas, mesmo que pelas horas escritas pareçam seguidas: uma delas pode estar errada.
  */
 export function somaSemana(dias, partida, segunda, ate = somarDias(segunda, 6), pior = false) {
   const domingo = somarDias(segunda, 6);
@@ -539,8 +543,8 @@ export function somaSemana(dias, partida, segunda, ate = somarDias(segunda, 6), 
     if (porEscrever(d, 'conducao')) s.semConducao.push(d.data);
     if (c == null && !pior) continue;
     s.lancado += c ?? 0;
-    const soma = seguida + (pior ? conducaoPior(d) : c);
-    if ((talvez || seguida <= LIMITES.diaria) && soma > LIMITES.diaria) dez++;
+    const sua = pior ? conducaoPior(d) : c, soma = seguida + sua;
+    if ((talvez || seguida <= LIMITES.diaria || (pior && sua > LIMITES.diaria)) && soma > LIMITES.diaria) dez++;
     seguida = soma;
   }
   for (const d of lista) { s.trabalho += tempoTrabalho(d) ?? 0; s.km += kmTotal(d) ?? 0; }
@@ -591,6 +595,7 @@ export function reduzidosUsados(dias, partida, ate) {
 /**
  * Os reduzidos como entram em "quanto ainda posso". O que está marcado só vale se as horas das páginas o confirmarem:
  * - repouso diário: tem de caber nas 24 h (30 h com 2 condutores) desde o início da jornada; se não cabe, ou falta uma hora, é reduzido;
+ * - com menos de 9 h entre duas jornadas, conta-as como uma só e também cada uma por si, e vale o que der mais: uma hora pode estar errada;
  * - semanal: recomeça a conta, mas só com 24 h de paragem. Sem estar marcado não recomeça: pode faltar uma página pelo meio.
  * Devolve também os dias dos reduzidos que não estavam marcados e, em "semanal", a última paragem que podia recomeçar a conta e não
  * recomeçou, com os reduzidos contados até aí. n = null: falta o ponto de partida.
@@ -599,7 +604,7 @@ function reduzidosPior(dias, partida, dia) {
   const tras = dias.filter(d => idDe(d) < idDe(dia)).sort(porId), datas = [], horas = d => jornada(paraContas(d));
   const antes = d => tras.filter(x => temTrabalho(x) && idDe(x) < idDe(d)).at(-1), d9 = l => l.filter(d => d.repouso === 'd9').length;
   // duas seguidas sem 9 h de repouso são uma só, mas só com as horas todas: na dúvida, cada página conta por si
-  const comeco = d => { for (let a; (a = antes(d));) { const x = horas(a); if (x.inicio == null || x.fim == null || !(horas(d).inicio - x.fim < 540) || horas(d).inicio == null) break; d = a; } return d; };
+  const comeco = (d, curto) => { for (let a; (a = antes(d));) { const x = horas(a); if (x.inicio == null || x.fim == null || !(horas(d).inicio - x.fim < 540) || horas(d).inicio == null) break; d = a; curto?.(a); } return d; };
   let n = 0, semanal = null;
   for (let seg = comeco(dia); ;) {
     const a = antes(seg), entre = tras.filter(d => conta(d, partida) && idDe(d) < idDe(seg) && (!a || idDe(d) >= idDe(a)));
@@ -607,9 +612,12 @@ function reduzidosPior(dias, partida, dia) {
     if (marcado && parou >= LIMITES.semanalReduzido - 5) return { n, datas, semanal };
     if (!a || !conta(a, partida)) { n += d9(entre); break; }
     if (marcado || parou >= LIMITES.semanalReduzido) semanal ??= { data: (entre.filter(d => ehSemanal(d.repouso)).at(-1) ?? a).data, marcado, n };
-    const primeira = comeco(a), marcados = d9([...tras.filter(d => conta(d, partida) && idDe(d) >= idDe(primeira) && idDe(d) < idDe(a)), ...entre]);
-    if (!d9(entre) && parou < LIMITES.semanalReduzido && !cabeRepouso(tras.filter(d => temTrabalho(d) && idDe(d) >= idDe(primeira) && idDe(d) <= idDe(a)), seg)) { datas.unshift(a.data); n++; }
-    n += marcados; seg = primeira;
+    const curtos = [], primeira = comeco(a, x => curtos.push(x)), marcados = d9([...tras.filter(d => conta(d, partida) && idDe(d) >= idDe(primeira) && idDe(d) < idDe(a)), ...entre]);
+    const naoCabe = x => !d9(entre) && parou < LIMITES.semanalReduzido && !cabeRepouso(tras.filter(d => temTrabalho(d) && idDe(d) >= idDe(x) && idDe(d) <= idDe(a)), seg);
+    const juntas = naoCabe(primeira), solta = naoCabe(a), porSi = curtos.length + d9(entre) + solta, separa = porSi > marcados + juntas;
+    if (separa ? solta : juntas) datas.unshift(a.data);
+    if (separa) for (const x of curtos) if (x.repouso !== 'd9') datas.unshift(x.data);
+    n += separa ? porSi : marcados + juntas; seg = primeira;
   }
   return { n: !partida?.data || partida.reduzidos == null || dia.data < partida.data ? null : n + partida.reduzidos, datas, semanal };
 }
@@ -678,10 +686,12 @@ function limitesEm(dia, antes, s, agora, cartao) {
 /**
  * Quanto ainda pode conduzir na jornada em curso. Não sabe da pausa das 4:30. null = não há jornada em curso.
  * resta = null quando falta alguma hora de trás sem a qual não há conta segura. "falta" diz a página e o quê: { data, inicio },
- * { data, fim } ou { data, ate, conducao, martelos }, estas só enquanto as 24 h dela contam.
+ * { data, fim } ou { data, ate, conducao, martelos }, estas só enquanto as 24 h dela contam. Ou { data, id, escrito, cartao }: os dois
+ * inícios de uma página destas duas semanas, que não batem.
  * esperas = quando esperar compensa: a primeira vez e a melhor. Cada uma é a conta refeita àquela hora.
  */
 export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
+  const duvida = [...dias.filter(d => idDe(d) < idDe(dia) && d.data >= somarDias(segundaDe(dia.data), -7)).sort(porId), dia].filter(inicioDuvidoso).at(-1);
   dia = paraContas(dia); antes &&= paraContas(antes); dias = dias.map(semFimDuvidoso);
   const j = jornada(dia);
   if (j.inicio == null || j.fim != null || agora < j.inicio || agora >= j.fimJanela) return null;
@@ -710,7 +720,8 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
     const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && Math.max(i + jt.lim.a9, ultimaPausa(tras, primeiro));
     if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - maisTarde < 1080 || semFim(tras))))) falta = { data: tras.data, fim: true };
   }
-  if (!falta?.inicio && !falta?.fim && (falta || l[0].ate)) {
+  if (duvida) falta = { data: duvida.data, id: idDe(duvida), escrito: duvida.inicio, cartao: prova(duvida).inicio };
+  if (!falta?.inicio && !falta?.fim && !duvida && (falta || l[0].ate)) {
     const horas = [...(antes ? [jornada(antes).inicio] : []), ...(cartao?.t ?? []).map(x => x[0])].filter(b => b != null && b < j.inicio).map(b => b + DIA);
     for (const h of [...new Set(horas)].filter(h => h > agora && h < fecho).sort((x, y) => x - y)) {
       const e = limitesEm(dia, antes, s, h, cartao);
