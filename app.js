@@ -319,7 +319,8 @@ const dezH = R.fmtDuracao(R.LIMITES.noite);
 /** Avisos curtos para o alto da página do dia. Devolve [classe, texto]. */
 function avisosNoite(dia, data) {
   if (R.duvidaInicio(dia)) return []; // sem se saber quando começou, as 24 h podem ser outras
-  const p = possoAgora(dia); // nenhum aviso pode prometer mais do que a conta toda
+  // nenhum aviso pode prometer mais do que a conta toda. Se já começou outra jornada, essa conta só está na página dela: aqui, nenhuma sobra
+  const p = R.jaComecouOutra(D.todos(), dia, R.agoraAbs()) ? { falta: true } : possoAgora(dia);
   dia = R.aoVivo(dia, R.agoraAbs());
   const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   // 1. as 24 h da jornada anterior ainda estavam abertas quando esta começou
@@ -366,9 +367,9 @@ function painelNoite(dia, data) {
   const t = R.tempoTrabalho(dia);
   sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
   if (possoAgora(dia)?.falta || R.duvidaInicio(dia)) return sai; // sem a conta toda, a barra mostrava horas que podem não existir
-  dia = R.aoVivo(dia, agora);
+  const outra = R.jaComecouOutra(D.todos(), dia, agora); dia = R.aoVivo(dia, agora);
   const a = antes && !R.duvidaInicio(antes) && R.noite(antes, dia, agora, cartao);
-  if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
+  if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha ? !outra || a.estado === 'passou' : a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
   const n = R.noiteDe(D.todos(), dia, agora, cartao);
   if (n && (n.estado === 'passou' || (!n.duvida && !n.segue)) && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
   return sai;
@@ -378,7 +379,7 @@ function painelNoite(dia, data) {
 const MOTIVO = {
   dia: l => `condução do dia, no máximo ${R.fmtDuracao(l.teto)}`, semana: () => '56 h por semana', bissemanal: () => '90 h em duas semanas',
   amplitude: l => `amplitude de ${l.teto / 60} h, até ${horaDe(l.fecho, hojeIso())}`,
-  anterior: l => `trabalho noturno, 24 h da jornada anterior, até ${horaDe(l.ate, hojeIso())}`,
+  anterior: l => `trabalho noturno, 24 h da jornada ${l.data ? `de ${curta(l.data)}` : 'anterior'}, até ${horaDe(l.ate, hojeIso())}`,
   tachogram: l => `trabalho noturno como o Tachogram conta, até ${horaDe(l.ate, hojeIso())}`,
   semcartao: l => `trabalho noturno. Sem o cartão da jornada de ${curta(l.data)}, conto o pior caso`,
   noite: l => l.seCruzar ? 'trabalho noturno, se passar da meia-noite' : 'trabalho noturno desta jornada, 10 h com os martelos',
