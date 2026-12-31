@@ -370,7 +370,7 @@ const AVISO_POSSO = {
   cartao: a => a.ate == null ? `Para eu dizer quanto ganha se esperar, traga o arquivo do cartão com a jornada de ${curta(a.data)}.` : `Pode ter mais tempo, até ${R.fmtDuracao(a.ate)}. Para a conta certa, traga o arquivo do cartão com a jornada de ${curta(a.data)}.`,
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
-  conducao: a => `Falta a condução de ${a.datas.map(curta).join(', ')}: o limite da semana pode ser menor.`,
+  conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
 const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
@@ -416,7 +416,7 @@ function folhaPosso(dia) {
     h('div', { class: 'pilha mais' },
       h('p', { class: 'recado' + (p.resta <= 60 ? ' ambar' : '') }, `Quem manda agora: ${MOTIVO[p.motivo.tipo](p.motivo)}.${espera}`), avisos,
       p.limites.slice(1, 4).map(l => h('div', { class: 'contador' }, h('span', {}, maiuscula(MOTIVO[l.tipo](l))), h('b', {}, f(Math.max(0, l.resta))))),
-      h('p', { class: 'dica' }, 'Conta com a condução e os martelos lançados mais abaixo: atualize nas paradas. A pausa de 45 min a cada 4:30 não entra aqui.'))];
+      h('p', { class: 'dica' }, 'O trabalho que você ainda não separou conta como condução. Escreva mais abaixo a condução e os martelos, os dois, nas paradas, e a conta se acerta. A pausa de 45 min a cada 4:30 não entra aqui.'))];
 }
 
 /** Desfaz só o que a operação mudou: o que foi escrito depois, e as fotos, ficam. "base" = como a página estaria sem ela. */
