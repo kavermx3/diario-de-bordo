@@ -39,7 +39,12 @@ export function limparDia(bruto) {
     if (l.some(p => p[1] === bruto.pausaLida && p[1] !== null)) d.pausaLida = bruto.pausaLida;
   }
   if (Number.isFinite(bruto.voltou)) d.voltou = bruto.voltou; // a hora em que o cartão o mostrava a parar, quando ele disse que voltou
-  if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) d.acerto = { em: bruto.acerto.em, total: bruto.acerto.total };
+  if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) {
+    const { em, total, partes: p } = bruto.acerto;
+    d.acerto = { em, total };
+    // quando os dois totais foram escritos em minutos diferentes: [[minuto, condução], [minuto, martelos]]
+    if (Array.isArray(p) && p.length === 2 && p.every(x => Array.isArray(x) && x[0] >= em && x[0] <= em + 15 && x[1] >= 0) && p[0][1] + p[1][1] === total) d.acerto.partes = p.map(([a, b]) => [a, b]);
+  }
   if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
   return d;

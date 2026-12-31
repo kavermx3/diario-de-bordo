@@ -229,10 +229,11 @@ export function aoVivo(dia, agora) {
  * Vale nas contas até os dois totais serem confirmados depois do fim. null = os totais escritos bastam.
  */
 export function contado(dia) {
-  const j = jornada(horasCertas(dia));
+  const h = horasCertas(dia), j = jornada(h);
   if (!dia.vivo || j.fim == null || (j.inicio == null && !dia.acerto)) return null;
-  // sem o início, conta-se do último acerto em diante. Se esse trabalho cabe todo depois da hora do fim, o fim foi já depois da meia-noite
-  if (j.inicio == null && dia.acerto.em - dia.acerto.total >= j.fim) j.fim += DIA;
+  // sem o início, conta-se do último acerto em diante. Se esse trabalho cabe todo depois da hora do fim, o fim pode ter sido já depois
+  // da meia-noite: conta-se que foi. Se confirmou os totais só depois de acabar, isto dá trabalho a mais, nunca a menos
+  if (j.inicio == null && dia.acerto.em - dia.acerto.total >= j.fim) j.fim = finsPossiveis(h)[1];
   // já confirmado depois do fim: vale esse total até ele confirmar outro. Mudar só um dos dois campos não tira horas.
   const t = dia.acerto?.em >= j.fim ? dia.acerto.total : contar(dia, j, j.fim);
   return t > (tempoTrabalho(dia) ?? -1) ? t : null;
@@ -242,13 +243,14 @@ const totaisEscritos = d => lerDuracao(d.conducao) != null && lerDuracao(d.marte
 /**
  * O acerto que resulta de escrever os totais, ou null. Mudar só um não confirma o outro: os dois têm de ser escritos
  * com menos de 15 minutos de diferença. "escritos" = { conducao, martelos }: quando cada um foi escrito. O acerto gasta-os:
- * para outro, é preciso escrever os dois outra vez.
+ * para outro, é preciso escrever os dois outra vez. em = quando escreveu o primeiro. Se não foram escritos no mesmo minuto,
+ * "partes" = [[minuto, condução], [minuto, martelos]]: o cartão compara cada um com o que ele próprio mostra nesse minuto.
  */
 export function acertoDosDois(dia, escritos) {
   const { conducao: c, martelos: m } = escritos;
   if (!totaisEscritos(dia) || c == null || m == null || Math.abs(c - m) > 15) return null;
   delete escritos.conducao; delete escritos.martelos;
-  return { em: Math.min(c, m), total: tempoTrabalho(dia) };
+  return { em: Math.min(c, m), total: tempoTrabalho(dia), ...(c !== m ? { partes: [[c, lerDuracao(dia.conducao)], [m, lerDuracao(dia.martelos)]] } : {}) };
 }
 /** Os dois totais estão escritos, mas a contagem não os usa: só ele pode dizer se são os do tacógrafo agora. */
 export function porConfirmar(dia, agora) {
@@ -468,7 +470,9 @@ export function conducaoPior(d) {
   const c = conducaoDe(d), t = tempoTrabalho(d) ?? 0, j = jornada(horasCertas(d));
   if (!porEscrever(d, 'conducao') && !d.vivo) return c;
   // só descontam as pausas de dentro da jornada: uma fechada por engano na manhã seguinte não tira nada
-  const max = d.vivo && j.amplitude != null ? contado(d) ?? t : (j.amplitude ?? j.lim.a9) - (j.inicio == null ? 0 : pausasFechadas(d, j.inicio, j.fim ?? j.inicio + j.lim.a9));
+  let max = d.vivo && j.amplitude != null ? contado(d) ?? t : (j.amplitude ?? j.lim.a9) - (j.inicio == null ? 0 : pausasFechadas(d, j.inicio, j.fim ?? j.inicio + j.lim.a9));
+  // sem a hora do fim, também o que já tinha confirmado e daí em diante: uma pausa que o cartão mostra pode ter sido trabalho sem ele
+  if (d.vivo && j.inicio != null && j.fim == null) max = Math.max(max, contar({ ...d, pausas: d.pausas?.filter(p => p[1] != null) }, j, Math.max(j.inicio + j.lim.a9, d.acerto?.em ?? 0)));
   return (c ?? 0) + Math.max(0, max - t);
 }
 

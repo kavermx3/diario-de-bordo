@@ -424,7 +424,7 @@ function folhaPosso(dia) {
 function desfazerPagina(id, antes, depois, base = antes ?? R.paginaNova(id, [])) {
   const d = D.ler(id), igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   if (!d) return;
-  if (Object.keys(depois).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !(F.daPagina(id).length || (!F.abriu() && d.cmrs.some(c => c.id))))) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
+  if (Object.keys({ ...depois, ...d }).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !(F.daPagina(id).length || (!F.abriu() && d.cmrs.some(c => c.id))))) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
   const novo = structuredClone(d);
   for (const k of new Set([...Object.keys(depois), ...Object.keys(base)])) if (k !== 'alterado' && !igual(depois[k], base[k]) && igual(d[k], depois[k])) { if (base[k] === undefined) delete novo[k]; else novo[k] = structuredClone(base[k]); }
   D.gravar(novo);
@@ -480,7 +480,7 @@ function trazerDoCartao() {
         r.semHora ? 'O nome do arquivo não diz quando foi lido: confira a hora do fim da última jornada' : '',
         r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'Com este arquivo não dá para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
       // o cartão acaba com ele parado, e já foi lido há um bocado: só ele sabe se voltou ao trabalho. Sem resposta, conta-se que sim
-      const parou = r.parado ? await perguntar(`Você parou às ${R.instante(r.parado.desde).hora}`, `É o que o cartão mostra na jornada de ${curta(D.ler(r.parado.id).data)}. Depois disso, voltou a trabalhar?`, 'Não, fiquei parado', 'Sim, voltei', 'botao largo') : null;
+      const parou = r.parado ? await perguntar(`Você parou às ${R.instante(r.parado.desde).hora}`, `É o que o cartão mostra na jornada de ${curta(D.ler(r.parado.id).data)}. Depois disso, voltou a trabalhar nessa mesma jornada?`, 'Não, fiquei parado', 'Sim, voltei', 'botao largo') : null;
       if (parou != null) {
         const { id, desde } = r.parado, d = D.ler(id);
         if (!d) return;
