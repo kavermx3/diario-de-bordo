@@ -71,6 +71,7 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
     id, class: 'txt hora', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '--:--', value: valor ?? '', 'aria-describedby': id + 'e',
     oninput: () => { inp.value = R.formatarDigitado(inp.value); mudou(completar(inp.value)); if (inp.value.length >= 4) verificar(); },
     onkeydown: e => { if (e.key === 'Enter') inp.blur(); },
+    onfocus: () => setTimeout(() => inp.select()), // já com uma hora escrita, o que ele digitar toma o lugar dela
     onblur: () => { inp.value = completar(inp.value); verificar(); acabou?.(); }, // já está guardado: aqui só muda a forma
   });
   cx.append(h('label', { htmlFor: id }, rotulo), inp);
@@ -372,7 +373,7 @@ const AVISO_POSSO = {
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
   conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva ${a.fim ? 'a hora do fim, ' : ''}a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
-  reduzidos: a => `Contei como reduzido o repouso de ${a.datas.map(curta).join(', ')}: pelas horas escritas, não cabem 11 h dentro das 24 h da jornada, ou falta uma hora. Com três reduzidos, a amplitude é de ${a.teto / 60} h. Confira as horas e o repouso ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}.`,
+  reduzidos: a => `Contei como reduzido o repouso de ${a.datas.map(curta).join(', ')}: pelas horas escritas, não cabem 11 h dentro das ${a.janela / 60} h da jornada, ou falta uma hora. Com três reduzidos, a amplitude é de ${a.teto / 60} h. Confira as horas e o repouso ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}.`,
   semanal: a => `${a.marcado ? `O repouso de ${curta(a.data)} está marcado como semanal, mas as horas escritas não mostram 24 h de paragem` : `Depois da jornada de ${curta(a.data)} houve 24 h ou mais de paragem. Se foi repouso semanal, marque-o nessa página`}: enquanto isso, os reduzidos de antes ainda contam, e a amplitude é de ${a.teto / 60} h.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
@@ -478,7 +479,7 @@ function trazerDoCartao() {
       const u = R.instante(r.ultima), n = (q, um, varios) => q ? `${q} ${q === 1 ? um : varios}` : '';
       avisar([`Cartão lido até ${curta(u.data)} às ${u.hora}.`, [n(r.novas, 'página nova', 'páginas novas'), n(r.completadas, 'atualizada', 'atualizadas'), n(r.diferentes, 'com hora diferente da sua, que não mexi', 'com hora diferente da sua, que não mexi')].filter(Boolean).join(', ') || 'Já estava tudo aqui',
         r.divergentes ? `${n(r.divergentes, 'página tem', 'páginas têm')} menos horas escritas do que o cartão: nas contas vale o cartão` : '',
-        r.semFim ? `Em ${curta(r.semFim)} você trabalhou depois do que o cartão mostra: escreva a hora em que terminou` : '',
+        r.semFim ? `Em ${curta(r.semFim)} há mais trabalho do que o cartão mostra: escreva a hora em que terminou` : '',
         r.semHora ? 'O nome do arquivo não diz quando foi lido: confira a hora do fim da última jornada' : '',
         r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'Com este arquivo não dá para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
       // o cartão acaba com ele parado, e já foi lido há um bocado: só ele sabe se voltou ao trabalho. Sem resposta, conta-se que sim
@@ -556,8 +557,19 @@ function telaDia(id) {
   const acertar = () => {
     if (aberto !== pagina || digitado.id !== id || !digitado.novo) return;
     digitado.novo = false;
-    const a = (dia.vivo || R.trabalhoAoVivo(dia, R.agoraAbs()) != null) && R.acertoDosDois(dia, digitado);
-    if (a && !mesmo(a, dia.acerto)) { dia.acerto = a; guardar(); }
+    const antes = structuredClone(dia), tirado = R.tirarFimDoCartao(dia);
+    const a = (dia.vivo || R.trabalhoAoVivo(dia, R.agoraAbs()) != null) && R.acertoDosDois(dia, digitado), novo = a && !mesmo(a, dia.acerto);
+    if (novo) dia.acerto = a;
+    if (novo || tirado) guardar();
+    if (!tirado) return;
+    setTimeout(refazerTela); // só depois de se saber se passou para outro campo
+    avisar(`Em ${curta(data)} há mais trabalho do que o cartão mostra, por isso tirei a hora do fim, que era do cartão (${tirado}). Escreva a hora em que terminou.`, () => {
+      const d = structuredClone(D.ler(id));
+      if (!d || d.fim) return;
+      // agora é ele a dizer que acabou a essa hora: deixa de ser do cartão
+      d.fim = tirado; for (const k of ['kmChegada', 'chegada']) if (!d[k]) d[k] = antes[k];
+      D.gravar(d); desenhar();
+    }, `Foi mesmo às ${tirado}`, true);
   };
   const confirmarTotais = () => {
     const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
@@ -613,6 +625,7 @@ function telaDia(id) {
     for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
+    if (R.naoCabe(dia)) r('mal', `A condução e os martelos somam mais do que as ${R.fmtDuracao(j.amplitude)} entre o início e o fim. Confira as horas: enquanto não baterem, conto que você acabou mais tarde.`);
     if (j.estado === 'excedido') r('mal', `Passou das ${h9} h de amplitude: não cabem 9 h de repouso dentro das ${j.lim.janela / 60} h. Confira as horas no tacógrafo.`);
     if (R.horaRepetida(j.inicio) || R.horaRepetida(j.fim)) r('ambar', 'Nesta noite o relógio atrasou e a hora da 01:00 às 02:00 existiu duas vezes. Confira a amplitude no tacógrafo.');
     if (j.fim != null && R.diaSemana(data) === 6 && R.instante(j.fim).data !== data) r('ambar', 'Esta jornada passou de domingo para segunda. Aqui toda a condução conta na semana de domingo; no tacógrafo ela se divide à meia-noite.');

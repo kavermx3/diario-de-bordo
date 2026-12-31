@@ -1,5 +1,5 @@
 // Guarda tudo neste celular (localStorage). O envio para o Drive é à parte, em nuvem.js. Uma chave por página: uma estragada não leva as outras.
-import { dataValida, paginaNova, lerDuracao, idDe, tempoTrabalho, trabalhoAoVivo, agoraAbs } from './regras.js';
+import { dataValida, paginaNova, lerDuracao, idDe, tempoTrabalho, trabalhoAoVivo, tirarFimDoCartao, agoraAbs } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
@@ -47,6 +47,7 @@ export function limparDia(bruto) {
   }
   if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
+  tirarFimDoCartao(d); // se a tela fechou antes de o fazer
   return d;
 }
 
