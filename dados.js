@@ -47,7 +47,6 @@ export function limparDia(bruto) {
   }
   if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
-  tirarFimDoCartao(d); // se a tela fechou antes de o fazer
   return d;
 }
 
@@ -84,7 +83,7 @@ export function carregar() {
     const k = localStorage.key(i);
     if (!k.startsWith(PRE + 'dia:')) continue;
     const t = localStorage.getItem(k), d = limparDia(lerTexto(t));
-    if (d) { dias.set(idDe(d), d); visto.set(idDe(d), t); }
+    if (d) { tirarFimDoCartao(d); dias.set(idDe(d), d); visto.set(idDe(d), t); } // se a tela fechou antes de o tirar
   }
   cartaoMem = prepararCartao(lerChave(PRE + 'cartao'));
   cfgMem = limparCfg(lerChave(PRE + 'cfg') ?? CFG);
@@ -104,7 +103,7 @@ const vazio = c => !c.numero.trim() && !c.reservas.trim();
  * pausas, a lista que continua a outra. Os CMR mudam-se no lugar: os campos que estão na tela continuam ligados a eles.
  */
 export function juntarVersoes(minha, antes, outra) {
-  let mexeu = false;
+  let mexeu = false; const era = { ...minha };
   for (const k of new Set([...Object.keys(minha), ...Object.keys(outra)])) {
     if (k === 'alterado' || k === 'data' || k === 'parte' || igual(minha[k], outra[k]) || (antes && igual(outra[k], antes[k]))) continue;
     if (antes && igual(minha[k], antes[k])) {
@@ -119,6 +118,8 @@ export function juntarVersoes(minha, antes, outra) {
     else if (k === 'cmrs') mexeu = juntarCmrs(minha, antes, outra) || mexeu;
     else if (k === 'notas' && outra.notas.trim() && !minha.notas.includes(outra.notas)) { minha.notas = outra.notas.includes(minha.notas) ? outra.notas : `${minha.notas}\n${outra.notas}`; mexeu = true; }
   }
+  // o que veio da outra e lá era do cartão continua a ser do cartão, e não escrito por ele
+  for (const [k, v] of Object.entries(outra.doCartao ?? {})) if (v && !igual(era[k], minha[k]) && minha[k] === v && outra[k] === v) minha.doCartao = { ...minha.doCartao, [k]: v };
   return mexeu;
 }
 /** As pausas "b" são as "a" e mais alguma coisa: a que estava aberta foi fechada, ou houve outras depois. */
@@ -170,6 +171,7 @@ export function receber(d) {
     const meu = c.numero && aqui?.cmrs.find(x => x.id && x.numero === c.numero);
     if (meu && !d.cmrs.some(x => x !== c && x.id === meu.id)) c.id = meu.id;
   }
+  tirarFimDoCartao(d);
   escrever(d);
 }
 /**

@@ -62,6 +62,8 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   const erro = h('p', { class: 'dica mal', id: id + 'e' });
   const cx = h('div', { class: 'campo' });
   const ler = tipo === 'hora' ? R.lerHora : R.lerDuracao, completar = dia ? R.completarDia : R.completar;
+  // com menos de quatro algarismos pode ser o começo de outra hora ("3" de "0:30", "184" de "18:45"): só vale ao sair do campo
+  let meio = false, chegou = false;
   const verificar = () => {
     const v = inp.value, n = v === '' ? null : ler(v), demais = dia && n > 24 * 60, mal = v !== '' && (n == null || demais);
     cx.classList.toggle('erro', mal); inp.setAttribute('aria-invalid', mal);
@@ -69,10 +71,11 @@ function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, d
   };
   const inp = h('input', {
     id, class: 'txt hora', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '--:--', value: valor ?? '', 'aria-describedby': id + 'e',
-    oninput: () => { inp.value = R.formatarDigitado(inp.value); mudou(completar(inp.value)); if (inp.value.length >= 4) verificar(); },
+    oninput: () => { inp.value = R.formatarDigitado(inp.value); meio = inp.value.length < 5; if (!meio) mudou(inp.value); if (inp.value.length >= 4) verificar(); },
     onkeydown: e => { if (e.key === 'Enter') inp.blur(); },
-    onfocus: () => setTimeout(() => inp.select()), // já com uma hora escrita, o que ele digitar toma o lugar dela
-    onblur: () => { inp.value = completar(inp.value); verificar(); acabou?.(); }, // já está guardado: aqui só muda a forma
+    // já com uma hora escrita, o que ele digitar toma o lugar dela
+    onfocus: () => { chegou = true; }, onclick: () => { if (chegou) { chegou = false; inp.select(); } },
+    onblur: () => { inp.value = completar(inp.value); if (meio) { meio = false; mudou(inp.value); } verificar(); acabou?.(); },
   });
   cx.append(h('label', { htmlFor: id }, rotulo), inp);
   if (rodape) cx.append(rodape);
@@ -566,9 +569,17 @@ function telaDia(id) {
     avisar(`Em ${curta(data)} há mais trabalho do que o cartão mostra, por isso tirei a hora do fim, que era do cartão (${tirado}). Escreva a hora em que terminou.`, () => {
       const d = structuredClone(D.ler(id));
       if (!d || d.fim) return;
-      // agora é ele a dizer que acabou a essa hora: deixa de ser do cartão
       d.fim = tirado; for (const k of ['kmChegada', 'chegada']) if (!d[k]) d[k] = antes[k];
-      D.gravar(d); desenhar();
+      // com o trabalho já corrigido, volta tudo como o cartão tinha posto. Senão, é ele a dizer que acabou a essa hora: deixa de ser do cartão
+      const doCartao = { ...structuredClone(d), repouso: d.repouso || antes.repouso, semanalHoras: d.semanalHoras || antes.semanalHoras, doCartao: antes.doCartao, provado: antes.provado };
+      if (R.tirarFimDoCartao(structuredClone(doCartao))) D.gravar(d);
+      else {
+        // o trabalho é o do cartão até ao fim: nada a confirmar
+        if (antes.vivo) { if (antes.acerto) doCartao.acerto = antes.acerto; else delete doCartao.acerto; }
+        else doCartao.acerto = { em: R.jornada(doCartao).fim, total: R.tempoTrabalho(doCartao) };
+        D.gravar(doCartao);
+      }
+      desenhar();
     }, `Foi mesmo às ${tirado}`, true);
   };
   const confirmarTotais = () => {
@@ -612,11 +623,12 @@ function telaDia(id) {
     let feito = j.amplitude ?? (aberta ? agora - (j.desde ?? j.inicio) : 0);
     trilho.classList.toggle('vazio', j.inicio == null);
     [...trilho.children].forEach((i, k) => { i.style.flex = `${partes[k]} 0 0`; i.style.setProperty('--cheio', Math.max(0, Math.min(1, feito / partes[k]))); feito -= partes[k]; });
+    const fim = j.fim == null ? null : Math.max(j.fim, R.fimNasContas(dia)); // nunca um repouso que acabe antes do que as contas dizem
     const quando = abs => { if (abs == null) return ['--:--', '']; const q = R.instante(abs); return [q.hora, q.data === data ? '' : ` de ${q.data.slice(8)}/${q.data.slice(5, 7)}`]; };
     const cel = (rot, abs, falta) => { const [hr, dd] = quando(abs); return h('div', {}, h('span', {}, rot), h('b', {}, hr), h('span', {}, falta ?? (dd ? dd.trim().replace('de ', 'dia ') : ' '))); };
     const falta = abs => aberta ? (abs > agora ? `faltam ${R.fmtDuracao(abs - agora)}` : `passou ${R.fmtDuracao(agora - abs)}`) : null;
     limites.replaceChildren(...(j.fim != null
-      ? [cel('Amplitude', null), cel('Repouso 9 h', j.repouso9), cel('Repouso 11 h', j.repouso11)]
+      ? [cel('Amplitude', null), cel('Repouso 9 h', fim + 540), cel('Repouso 11 h', fim + 660)]
       : [cel(`${j.lim.a11 / 60} horas às`, j.ate11, falta(j.ate11)), cel(`${j.lim.a9 / 60} horas às`, j.ate9, falta(j.ate9)), cel(`${j.lim.janela / 60} horas às`, j.fimJanela)]));
     if (j.fim != null) limites.firstChild.children[1].textContent = R.fmtDuracao(j.amplitude);
     const rec = [];
@@ -625,7 +637,7 @@ function telaDia(id) {
     for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);
-    if (R.naoCabe(dia)) r('mal', `A condução e os martelos somam mais do que as ${R.fmtDuracao(j.amplitude)} entre o início e o fim. Confira as horas: enquanto não baterem, conto que você acabou mais tarde.`);
+    if (R.naoCabe(dia)) r('mal', `A condução e os martelos somam mais do que as ${R.fmtDuracao(R.jornada(dia).amplitude)} entre o início e o fim. Confira as horas: enquanto não baterem, conto que você acabou mais tarde.`);
     if (j.estado === 'excedido') r('mal', `Passou das ${h9} h de amplitude: não cabem 9 h de repouso dentro das ${j.lim.janela / 60} h. Confira as horas no tacógrafo.`);
     if (R.horaRepetida(j.inicio) || R.horaRepetida(j.fim)) r('ambar', 'Nesta noite o relógio atrasou e a hora da 01:00 às 02:00 existiu duas vezes. Confira a amplitude no tacógrafo.');
     if (j.fim != null && R.diaSemana(data) === 6 && R.instante(j.fim).data !== data) r('ambar', 'Esta jornada passou de domingo para segunda. Aqui toda a condução conta na semana de domingo; no tacógrafo ela se divide à meia-noite.');
@@ -635,7 +647,7 @@ function telaDia(id) {
     if (fuso) rec.push(h('p', { class: 'dica' }, fuso));
     segunda.hidden = parte === 2 || !!D.ler(data + '_2') || j.fim == null || R.instante(j.fim).data !== data;
     const ontem = vizinhos(id).antes;
-    if (ontem && j.inicio != null && !j.anterior) { const f = R.jornada(ontem).fim; if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
+    if (ontem && j.inicio != null && !j.anterior) { const f = R.fimNasContas(ontem); if (f != null && j.inicio > f) rec.push(h('p', { class: 'dica' }, `Repouso antes desta jornada: ${R.fmtDuracao(j.inicio - f)}`)); }
     recJornada.replaceChildren(...rec);
     recJornada.hidden = !rec.length;
   });
@@ -875,7 +887,10 @@ function paginaInicial() {
   const c = R.emCurso(D.todos(), R.agoraAbs()), hoje = hojeIso();
   return c ? R.idDe(c) : D.ler(hoje + '_2') ? hoje + '_2' : hoje;
 }
+/** Sai do campo da hora, se está num: guarda o que ia a meio. */
+function largarHora() { const c = document.activeElement; if (c?.matches('#tela input.hora')) c.blur(); }
 function desenhar(eventoDeRota) {
+  largarHora();
   const [, aba = '', arg] = location.hash.split('/');
   relogio = null; aberto = null; porRefazer = false;
   enderecos.splice(0).forEach(u => URL.revokeObjectURL(u));
@@ -894,6 +909,7 @@ function aplicarTema() {
 }
 
 D.carregar();
+document.addEventListener('visibilitychange', () => { if (document.hidden) largarHora(); }); // antes do envio: o sistema pode fechar o app sem ele sair do campo
 N.iniciar({ aoAvisar: mostrarNuvem, reler, pdf: d => pdfDia(d, R.saldos(D.todos(), D.cfg().partida, d.data), D.cfg().nome) });
 aplicarTema();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);

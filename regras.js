@@ -280,29 +280,34 @@ function horasCertas(d) {
 /**
  * O fim que veio do cartão deixa de valer se ele escreveu mais trabalho do que o cartão mostra: esse trabalho foi sem o cartão, e pode
  * ter sido depois. Tira da página o fim e o que o cartão disse desse fim. Não conta o que ele já tinha confirmado antes dessa hora,
- * nem até 5 minutos, que é arredondamento. Devolve a hora que tirou, ou null se não mexeu.
+ * nem até 5 minutos, que é arredondamento, nem mais de 24 h, que é engano. Devolve a hora que tirou, ou null se não mexeu.
  */
 export function tirarFimDoCartao(d) {
-  const { fim } = d, j = fim && fim === d.doCartao?.fim ? jornada(d) : null; if (j?.fim == null) return null;
-  if ((tempoTrabalho(d) ?? 0) - Math.max(totalDe(prova(d)) ?? 0, d.acerto?.em <= j.fim ? d.acerto.total : 0) <= 5) return null;
+  const { fim } = d, j = fim && fim === d.doCartao?.fim ? jornada(horasCertas(d)) : null, t = tempoTrabalho(d) ?? 0; if (j?.fim == null || t > DIA) return null;
+  if (t - Math.max(totalDe(prova(d)) ?? 0, d.acerto?.em <= j.fim ? d.acerto.total : 0) <= 5) return null;
   d.doCartao = { ...d.doCartao };
   for (const k of ['fim', 'repouso', 'semanalHoras', 'kmChegada', 'chegada']) if (d[k] && d[k] === d.doCartao[k]) { d[k] = ''; delete d.doCartao[k]; }
   if (d.provado) { d.provado = { ...d.provado }; delete d.provado.fim; }
   return fim;
 }
+/** O mesmo, sem mexer na página: as contas não esperam que ela seja gravada. */
+const semFimDuvidoso = d => { const c = d && { ...d }; return c && tirarFimDoCartao(c) ? c : d; };
 /** O trabalho escrito não cabe entre o início e o fim: alguma das horas está errada. */
 export const naoCabe = d => { const { amplitude } = jornada(d); return amplitude != null && (totalDe(d) ?? 0) > amplitude + 5; };
 /** A página como entra nas contas: nunca com menos trabalho nem com horas mais folgadas do que o cartão ou os totais mostram. */
 export function paraContas(d) {
+  d = semFimDuvidoso(d);
   const r = horasCertas(d), cond = conducaoDe(d), vivo = contado(d), total = maior(tempoTrabalho(d), vivo);
   // o que está por escrever fica por escrever, a não ser que se saiba o total
   if (cond != null && cond !== lerDuracao(d.conducao) && (vivo != null || !porEscrever(d, 'conducao'))) r.conducao = hm(cond);
   else if (cond == null && vivo != null) r.conducao = '00:00'; // sabe-se o total: está todo nos martelos
   // o trabalho não cabe entre o início e o fim: acabou mais tarde, pelo menos o que falta
-  const j = jornada(r); if (j.amplitude != null && (total ?? 0) > j.amplitude + 5) r.fim = instante(j.inicio + Math.min(total, DIA - 1)).hora;
+  const j = jornada(r); if (j.amplitude != null && (total ?? 0) > j.amplitude + 5) r.fim = instante(j.inicio + Math.min(total, DIA - 1 - Math.max(0, lisboa(j.inicio + DIA) - lisboa(j.inicio) - DIA))).hora; // na noite de março são só 23 h
   if (total != null && total !== totalDe(r) && (vivo != null || !porEscrever(d, 'martelos'))) r.martelos = hm(total - (cond ?? 0));
   return r;
 }
+
+export const fimNasContas = d => jornada(paraContas(d)).fim;
 
 /** Em que é que o cartão e a página não batem: 'trabalho' (o cartão tem mais) e 'horas' (5 minutos ou mais de diferença). */
 export function divergencias(d) {
@@ -613,7 +618,7 @@ function cabeRepouso(l, seg) {
   l = l.map(paraContas);
   const a = jornada(l[0]), { fim } = jornada(l.at(-1)), i = jornada(paraContas(seg)).inicio, marca = l.at(-1).repouso;
   if (a.inicio == null || fim == null || i == null) return false;
-  // 3 + 9: as 3 h de pausa também têm de caber, e sem os dois totais não se sabe
+  // 3 + 9: as 3 h de pausa também têm de caber. Sem os dois totais não se sabe, a não ser que as pausas marcadas cheguem (paraContas já as descontou)
   if (marca === 'd39' && !(fim - a.inicio - l.reduce((n, d) => n + (lerDuracao(d.conducao) ?? NaN) + (lerDuracao(d.martelos) ?? NaN), 0) >= 175)) return false;
   return Math.min(i - fim, a.lim.janela - (fim - a.inicio)) >= ({ d39: 535, d11: 655 }[marca] ?? 660);
 }
@@ -669,7 +674,7 @@ function limitesEm(dia, antes, s, agora, cartao) {
  * esperas = quando esperar compensa: a primeira vez e a melhor. Cada uma é a conta refeita àquela hora.
  */
 export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
-  dia = paraContas(dia); antes &&= paraContas(antes);
+  dia = paraContas(dia); antes &&= paraContas(antes); dias = dias.map(semFimDuvidoso);
   const j = jornada(dia);
   if (j.inicio == null || j.fim != null || agora < j.inicio || agora >= j.fimJanela) return null;
   const s = saldos(dias, partida, dia.data);
