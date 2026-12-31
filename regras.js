@@ -556,6 +556,35 @@ export function reduzidosUsados(dias, partida, ate) {
   return n + partida.reduzidos;
 }
 
+/**
+ * Os reduzidos como entram em "quanto ainda posso": os marcados e também os que as horas das páginas mostram, ou não deixam saber,
+ * quando o repouso está por marcar ou marcado como de 11 h que não cabem nas 24 h (30 h com 2 condutores) desde o início da
+ * jornada. Devolve também os dias desses. n = null: falta o ponto de partida.
+ */
+function reduzidosPior(dias, partida, dia) {
+  const contam = dias.filter(d => temTrabalho(d) && idDe(d) < idDe(dia)).sort(porId), datas = [];
+  const n = reduzidosUsados(dias.filter(d => idDe(d) < idDe(dia)), partida, dia.data);
+  const horas = d => jornada(paraContas(d)), antes = d => contam.filter(x => idDe(x) < idDe(d)).at(-1);
+  // duas seguidas sem 9 h de repouso são uma só, mas só com as horas todas: na dúvida, cada página conta por si
+  const comeco = d => { for (let a; (a = antes(d));) { const x = horas(a); if (x.inicio == null || x.fim == null || !(horas(d).inicio - x.fim < 540) || horas(d).inicio == null) break; d = a; } return d; };
+  for (let seg = comeco(dia); n != null;) {
+    const a = antes(seg); if (!a || !conta(a, partida) || ehSemanal(a.repouso)) break;
+    const primeira = comeco(a);
+    if (!['d9', 'd39'].includes(a.repouso) && !cabem11(primeira, a, seg)) datas.unshift(a.data);
+    seg = primeira;
+  }
+  return { n: n == null ? null : n + datas.length, datas };
+}
+/** Entre a jornada que vai de "primeira" a "ultima" e a que começa em "seg" cabem 11 h de repouso? Já marcadas, só com 5 min de diferença é que não. */
+function cabem11(primeira, ultima, seg) {
+  const a = jornada(paraContas(primeira)), fim = jornada(paraContas(ultima)).fim, i = jornada(paraContas(seg)).inicio, marcado = ultima.repouso === 'd11';
+  // faltando uma hora, vale o que ele marcou, se não vier de trás sem 9 h de repouso nem a jornada já tiver passado das 13 h
+  if (a.inicio == null || fim == null) return marcado && primeira === ultima;
+  const resto = a.lim.janela - (fim - a.inicio);
+  if (i == null) return marcado && resto >= 655;
+  return i - fim >= LIMITES.semanalReduzido || Math.min(i - fim, resto) >= (marcado ? 655 : 660);
+}
+
 const oQueFalta = d => ({ ...(semFim(d) ? { fim: true } : {}), conducao: porEscrever(d, 'conducao'), martelos: porEscrever(d, 'martelos') });
 /** Todos os limites num dado minuto, do mais apertado ao mais folgado, com o que está lançado. */
 function limitesEm(dia, antes, s, agora, cartao) {
@@ -612,7 +641,7 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   if (j.inicio == null || j.fim != null || agora < j.inicio || agora >= j.fimJanela) return null;
   const s = saldos(dias, partida, dia.data);
   // o repouso já marcado nesta página é o que vem a seguir: não conta para a jornada em curso
-  s.reduzidos = reduzidosUsados(dias.filter(d => idDe(d) < idDe(dia)), partida, dia.data);
+  const red = reduzidosPior(dias, partida, dia); s.reduzidos = red.n;
   // o que vem de trás se não houve 9 h de repouso
   const junto = periodo(dias, dia), ids = new Set(junto.map(idDe)), primeiro = jornada(paraContas(junto[0])).inicio;
   s.conducaoAntes = junto.slice(0, -1).reduce((n, d) => n + conducaoPior(d), 0);
@@ -651,6 +680,8 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   else if (l[0].ate && l.some(x => x.tipo === 'semcartao')) avisos.push({ tipo: 'cartao', data: antes.data });
   if (antes && porEscrever(antes, 'martelos') && incompleta(antes) && l.some(x => x.tipo === 'anterior' || x.tipo === 'semcartao')) avisos.push({ tipo: 'martelos', data: antes.data });
   if (s.semana == null) avisos.push({ tipo: 'partida' });
+  // sem estes, a amplitude ainda podia ir às 15 h (21 h com 2 condutores)
+  if (red.n >= LIMITES.reduzidos && red.n - red.datas.length < LIMITES.reduzidos) avisos.push({ tipo: 'reduzidos', datas: red.datas });
   if (emFalta.length) avisos.push({ tipo: 'conducao', datas: [...new Set(emFalta.map(x => x.data))], fim: emFalta.some(x => x.semFim) });
   return { resta, falta, motivo: l[0], limites: l, esperas, avisos };
 }

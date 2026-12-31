@@ -372,6 +372,7 @@ const AVISO_POSSO = {
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
   conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva ${a.fim ? 'a hora do fim, ' : ''}a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
+  reduzidos: a => `Contei como reduzido o repouso de ${a.datas.map(curta).join(', ')}: pelas horas escritas, não cabem 11 h, ou não dá para saber. Com três reduzidos, a amplitude é de 13 h. Confira o repouso ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
 const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
