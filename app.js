@@ -2,7 +2,7 @@ import * as R from './regras.js';
 import * as D from './dados.js';
 import * as F from './fotos.js';
 import * as N from './nuvem.js';
-import { abrir, trazer, lidoEm } from './cartao.js';
+import { abrir, trazer, lidoEm, ficouParado } from './cartao.js';
 import { pdfDia, pdfTabela, dataLonga, dataCurta, REPOUSO } from './pdf.js';
 
 // ---------- peças ----------
@@ -45,12 +45,12 @@ function avisar(texto, acao, rotulo, fixo) {
   $('#aviso').replaceChildren(cx);
   if (!fixo) setTimeout(() => cx.remove(), acao ? 9000 : 4000);
 }
-function perguntar(titulo, texto, sim) {
+function perguntar(titulo, texto, sim, nao = 'Cancelar', classe = 'botao perigo largo') {
   return new Promise(ok => {
     const d = h('dialog', { onclose: () => { ok(d.returnValue === 'sim'); d.remove(); } },
       h('h2', {}, titulo), h('p', {}, texto),
-      h('div', { class: 'acoes' }, h('button', { class: 'botao perigo largo', type: 'button', onclick: () => d.close('sim') }, sim),
-        h('button', { class: 'botao largo', type: 'button', onclick: () => d.close('') }, 'Cancelar')));
+      h('div', { class: 'acoes' }, h('button', { class: classe, type: 'button', onclick: () => d.close('sim') }, sim),
+        h('button', { class: 'botao largo', type: 'button', onclick: () => d.close('') }, nao)));
     document.body.append(d); d.showModal();
   });
 }
@@ -477,6 +477,17 @@ function trazerDoCartao() {
         r.divergentes ? `${n(r.divergentes, 'página tem', 'páginas têm')} menos horas escritas do que o cartão: nas contas vale o cartão` : '',
         r.semHora ? 'O nome do arquivo não diz quando foi lido: confira a hora do fim da última jornada' : '',
         r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'Com este arquivo não dá para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
+      // o cartão acaba com ele parado, e já foi lido há um bocado: só ele sabe se voltou ao trabalho. Sem resposta, conta-se que sim
+      if (r.parado && await perguntar(`Você parou às ${R.instante(r.parado.desde).hora}`, `É o que o cartão mostra na jornada de ${curta(D.ler(r.parado.id).data)}. Depois disso, voltou a trabalhar?`, 'Não, fiquei parado', 'Sim, voltei', 'botao largo')) {
+        const { id, desde } = r.parado, d = D.ler(id);
+        if (!d) return;
+        const era = structuredClone(d), novo = ficouParado(d, desde, R.agoraAbs(), D.todos().some(x => R.jornada(x).inicio > desde));
+        try { D.gravar(novo); } catch (e) { console.error(e); throw new Error('O celular não deixou guardar a sua resposta. Escreva a hora do fim nessa página.'); }
+        // "Desfazer" também tira esta resposta
+        const i = antes.findIndex(([x]) => x === id);
+        if (i >= 0) depois[i] = structuredClone(novo); else { antes.push([id, era]); depois.push(structuredClone(novo)); }
+        desenhar();
+      }
     } catch (e) { console.error(e); avisar(e.message, () => {}, 'Entendi', true); }
   } });
   document.body.append(arq); arq.click();

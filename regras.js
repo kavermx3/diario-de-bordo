@@ -371,21 +371,31 @@ export function noiteTachogram(cartao, dia, agora) {
 
 /** O cartão mostra o trabalho que está na página, a menos de 15 minutos? Se mostra menos do que isso, houve trabalho sem cartão e a conta exata não serve. */
 const mostraTudo = (cartao, j, feito) => trabalhoEntre(cartao, j.inicio, j.fim) >= (feito ?? 0) - 15;
-/** A última jornada que o cartão mostra antes de "ate" (para trás, até uma paragem de 7 h) é a desta página sem início, com o trabalho que está nela? */
+/**
+ * A última jornada que o cartão mostra antes de "ate" é a desta página sem início, com o trabalho que está nela?
+ * As jornadas separam-se por 7 h de paragem. A 2.ª página do dia só pode ser a 2.ª que o cartão mostra a começar nesse dia.
+ */
 function ultimaNoCartao(cartao, d, ate) {
-  let n = 0, de = null, fim = null;
-  for (const [a, b] of cartao.t.filter(([a]) => a < ate).reverse()) { if (de != null && de - b >= 420) break; n += Math.min(b, ate) - a; de = a; fim ??= Math.min(b, ate); }
-  return de != null && instante(de).data === d.data && (lerHora(d.fim) == null || finsPossiveis(d).some(f => Math.abs(f - fim) <= 15)) && n >= (tempoTrabalho(d) ?? 0);
+  const js = []; // da última para trás
+  for (const [a, b] of cartao.t.filter(([a]) => a < ate).reverse()) {
+    const f = Math.min(b, ate), u = js.at(-1);
+    if (u && u.de - f < 420) { u.de = a; u.n += f - a; continue; }
+    if (u && instante(u.de).data !== d.data) break;
+    js.push({ de: a, fim: f, n: f - a });
+  }
+  const u = js[0];
+  return !!u && instante(u.de).data === d.data && js.filter(x => instante(x.de).data === d.data).length === (d.parte === 2 ? 2 : 1)
+    && (lerHora(d.fim) == null || finsPossiveis(d).some(f => Math.abs(f - u.fim) < 15)) && u.n >= (tempoTrabalho(d) ?? 0);
 }
 /** O cartão lido cobre esta jornada inteira? */
 const noCartao = (cartao, j, feito) => !!cartao && j.fim != null && cartao.de <= j.inicio && cartao.ate >= j.fim && mostraTudo(cartao, j, feito);
 
 /**
  * O mesmo sem o cartão: das páginas só se sabe o total da jornada anterior, não a que horas foi o trabalho.
- * Conta o pior caso (tudo no fim dela), para nunca prometer mais do que cabe.
+ * Conta o pior caso (tudo no fim dela), para nunca prometer mais do que cabe. Sem a hora do fim, conta que não passou das 15 h.
  */
 function piorCaso(ja, w, dia, agora, semInicio = false) {
-  const j = jornada(dia), f = ja.fim ?? (w == null ? Math.min(j.inicio - 420, ja.inicio + ja.lim.a9) : Math.max(ja.inicio + w, j.inicio - 420)), total = Math.min(w ?? Infinity, f - ja.inicio), meia = meiaNoite(agora);
+  const j = jornada(dia), f = ja.fim ?? Math.max(ja.inicio + (w ?? 0), Math.min(j.inicio - 420, ja.inicio + ja.lim.a9)), total = Math.min(w ?? Infinity, f - ja.inicio), meia = meiaNoite(agora);
   // sem a hora do início também não se sabe se trabalhou de madrugada: conta que sim
   const deNoite = semInicio || tocaNoite(j.inicio, Math.max(agora, j.inicio) + 1) || (f > ja.inicio && tocaNoite(ja.inicio, f));
   const b = Math.max(f - total, (deNoite ? agora : meia) - DIA + 1);
@@ -610,9 +620,10 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   // nem, sem a hora a que acabou a que vem antes dessas, se houve 9 h de repouso
   else {
     const tras = vizinhas(dias, idDe(junto[0])).antes, jt = tras && jornada(paraContas(tras));
-    // com os totais só até meio dessa, também não se sabe quanto trabalho dela ainda cai nas últimas 24 h
-    const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0);
-    if (jt && jt.fim == null && (primeiro - i < DIA + 540 || (semFim(tras) && agora < i + jt.lim.a9 + DIA))) falta = { data: tras.data, fim: true };
+    // conta-se que não passou das 15 h (21 h com 2 condutores): com 9 h depois disso, houve repouso. Mas enquanto o fim mais tarde
+    // ainda cair nas últimas 24 h, falta saber que trabalho dessa está dentro delas: sempre, se os totais são só até meio
+    const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && i + jt.lim.a9;
+    if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - i < DIA + 540 || semFim(tras))))) falta = { data: tras.data, fim: true };
   }
   if (!falta?.inicio && !falta?.fim && (falta || l[0].ate)) {
     const horas = [...(antes ? [jornada(antes).inicio] : []), ...(cartao?.t ?? []).map(x => x[0])].filter(b => b != null && b < j.inicio).map(b => b + DIA);

@@ -167,16 +167,27 @@ const sabidoAte = j => j.aberta ? Math.max(j.ate, j.atos.at(-1).de) : j.ate;
 /**
  * As pausas de uma jornada seguida ao vivo: até onde o cartão sabe, valem as dele; daí em diante, as marcadas no aplicativo.
  * Uma pausa que ficou aberta e que o cartão mostra que já acabou deixa de travar a contagem, mesmo com o fim já posto.
+ * tarde = o arquivo foi trazido bem depois de lido: entretanto pode ter voltado ao trabalho.
  */
-function pausasCertas(j, marcadas, ate, terminou) {
+function pausasCertas(j, marcadas, ate, terminou, tarde) {
   const l = [], sabe = sabidoAte(j);
   let antes = j.de;
   for (const x of j.atos) if (x.a >= TRAB) { if (x.de > antes) l.push([antes, x.de]); antes = Math.max(antes, x.ate ?? x.de); }
   if (sabe > antes) l.push([antes, sabe]);
   // 5 min de folga: o toque no celular e o tacógrafo nunca batem certo. Se o cartão mostra que recomeçou depois do toque, não há folga
   const depois = (marcadas ?? []).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
-  // se o cartão já mostra repouso e ele não terminou, está em pausa desde aí
-  return [...l, ...(depois.length || terminou || j.aberta || ate <= sabe ? depois : [[sabe, null]])];
+  // se o cartão já mostra repouso e ele não terminou, está em pausa desde aí. Trazido tarde, só se sabe até à leitura
+  return [...l, ...(depois.length || terminou || j.aberta || ate <= sabe ? depois : [[sabe, tarde ? ate : null]])];
+}
+
+/**
+ * Ele diz que não voltou a trabalhar desde "desde", a hora em que o cartão o mostra a parar. Com 7 h ou mais, ou já com outra
+ * jornada começada, esta acabou aí; com menos, está em pausa. Devolve a página como deve ficar.
+ */
+export function ficouParado(dia, desde, agora, outra = false) {
+  const d = { ...structuredClone(dia), pausas: [...(dia.pausas ?? []).filter(([a]) => a < desde), [desde, null]] };
+  if (!d.fim && (outra || agora - desde >= 420)) d.fim = R.instante(desde).hora;
+  return d;
 }
 
 /**
@@ -185,6 +196,8 @@ function pausasCertas(j, marcadas, ate, terminou) {
  * guarda ao lado ("provado") o que o cartão mostra, para as contas não darem mais do que ele permite.
  * lido e agora em minutos UTC; lido = null quando não se sabe. "atual" = os blocos do último cartão trazido:
  * um arquivo mais antigo só preenche vazios.
+ * parado = { id, desde }: o cartão acaba com ele parado e já passou tempo desde a leitura. Só ele sabe se voltou ao trabalho;
+ * enquanto não disser, conta-se que sim.
  */
 export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
   // se o cartão começa a meio de uma jornada, essa fica de fora: não se sabe quando começou
@@ -196,6 +209,7 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
   const fimAtos = leitura.atos.at(-1), ate = fimAtos.ate ?? (fimAtos.a === REP ? Math.max(lido, fimAtos.de) : fimAtos.de);
   // também compara o último trabalho: a data de um arquivo copiado ou renomeado não diz quando o cartão foi lido
   const antigo = !!atual && (ate < atual.ate || (trabalho.at(-1)?.ate ?? 0) < (atual.t.at(-1)?.[1] ?? 0));
+  const tarde = agora - ate > 5;
   const mapa = new Map(dias.map(d => [R.idDe(d), d])), mudadas = new Map(), usados = new Set();
   const r = { novas: 0, completadas: 0, diferentes: 0, divergentes: 0, semHora: semHora && !js.at(-1).aberta && lido - js.at(-1).ate < 420 };
   for (const j of js) {
@@ -232,7 +246,8 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const total = j.conducao + j.martelos; // um acerto feito à mão mais tarde só vale se não for menos do que o cartão prova
     if ((aberta || velha?.vivo || (velha && !velha.fim) || (parcial && !aMao)) && !(d.acerto?.em >= em && d.acerto.total >= total)) { d.acerto = { em, total }; mudou = true; }
     if ((aberta || (parcial && !aMao)) && !d.vivo) { d.vivo = true; mudou = true; } // daí até ao fim conta tudo como trabalho, até ele escrever os dois totais
-    if (aberta || (velha?.vivo && d.pausas)) { const p = pausasCertas(j, d.pausas, ate, !aberta); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
+    if (aberta || (velha?.vivo && d.pausas)) { const p = pausasCertas(j, d.pausas, ate, !aberta, tarde); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
+    if (aberta && !j.aberta && tarde && !(d.pausas ?? []).some(([, b]) => b == null || b > Math.max(ate, j.ate))) r.parado = { id, desde: j.ate };
     if (!mudou && !outraProva) continue;
     d.doCartao = dc; d.provado = provado;
     mudadas.set(id, d);
