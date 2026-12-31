@@ -389,6 +389,15 @@ export function noite(dia, seguinte, agora, cartao = null) {
   return r;
 }
 
+/**
+ * O mesmo para uma página do diário: se a jornada seguinte está em curso, conta o que já trabalhou até este minuto.
+ * "duvida" = a hora do início da seguinte não bate com o cartão e muda esta conta: fica só o que é desta jornada.
+ */
+export function noiteDe(dias, dia, agora, cartao) {
+  const s = vizinhas(dias, idDe(dia)).depois, n = noite(dia, s && aoVivo(s, agora), agora, cartao), duvida = n?.entra && n.estado !== 'livre' && duvidaInicio(s);
+  return duvida ? { ...noite(dia, null, agora, cartao), duvida } : n;
+}
+
 /** Depois de terminar: o que acontece se recomeçar com 9 h de repouso. null = as 24 h já fecharam, sem risco. */
 export function recomeco(n) {
   if (n?.fim == null || n.entra) return null;

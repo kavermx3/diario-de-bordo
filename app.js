@@ -335,8 +335,9 @@ function avisosNoite(dia, data) {
     }
   }
   // 2. as 24 h desta jornada
-  const n = R.noite(dia, depois, agora, cartao);
+  const n = R.noiteDe(D.todos(), dia, agora, cartao);
   if (!n) return sai;
+  if (n.duvida && n.estado !== 'passou') return [...sai, ['ambar', `Não dá para fechar a conta das 24 h desta jornada: a hora do início de ${curta(n.duvida.data)} não bate com o cartão. Abra a página de ${curta(n.duvida.data)} e escolha a certa.`]];
   const ate = horaDe(n.fecha, data);
   if (n.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h. Somou ${f(n.min)}${n.max > n.min ? ` a ${f(n.max)}` : ''} até ${ate}${n.entra ? `, já com o começo da jornada de ${curta(depois.data)}` : ''}.`]);
   else if (n.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: com o começo da jornada de ${curta(depois.data)}, pode ter passado das 10 h até ${ate}. Somou até ${f(n.max)}.`]);
@@ -359,15 +360,15 @@ function avisosNoite(dia, data) {
 }
 /** A barra das 10 h, junto da condução. */
 function painelNoite(dia, data) {
-  const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
+  const agora = R.agoraAbs(), { antes } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   const t = R.tempoTrabalho(dia);
   sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
   if (possoAgora(dia)?.falta || R.duvidaInicio(dia)) return sai; // sem a conta toda, a barra mostrava horas que podem não existir
   dia = R.aoVivo(dia, agora);
   const a = antes && !R.duvidaInicio(antes) && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
-  const n = R.noite(dia, depois, agora, cartao);
-  if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
+  const n = R.noiteDe(D.todos(), dia, agora, cartao);
+  if (n && !n.duvida && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
   return sai;
 }
 
@@ -778,7 +779,7 @@ function painelConducao(dia, ate, semPrimeiro = false) {
   const junto = dia ? R.periodo(D.todos(), dia) : [], c = dia && junto.reduce((n, d) => n + (R.conducaoDe(d) ?? 0), 0), x = dia && R.divergencias(dia);
   const doDia = junto.length > 1 ? ', somando a jornada anterior, porque não houve 9 h de repouso entre as duas' : '';
   if (x?.em.includes('trabalho')) sai.push(h('p', { class: 'recado ambar' }, `O cartão mostra ${x.conducao} de condução e ${x.martelos} de martelos nesta jornada, mais do que está escrito aqui. Nas contas vale o cartão.`));
-  if (x?.em.includes('horas')) sai.push(h('p', { class: 'recado ambar' }, `No cartão, esta jornada começou às ${x.inicio}${x.fim ? ` e acabou às ${x.fim}` : ''}. Confira as horas escritas mais acima.`));
+  if (x?.em.includes('horas')) sai.push(h('p', { class: 'recado ambar' }, `No cartão, esta jornada ${[x.inicio && `começou às ${x.inicio}`, x.fim && `acabou às ${x.fim}`].filter(Boolean).join(' e ')}. Confira as horas escritas mais acima.`));
   if (dia && c > R.LIMITES.diariaMax) sai.push(h('p', { class: 'recado mal' }, `Passou das 10 h de condução num dia${doDia}. Confira no tacógrafo.`));
   else if (dia && c > R.LIMITES.diaria) sai.push(h('p', { class: 'recado ambar' }, `Conta como dia de 10 h de condução${doDia}.`));
   if (s.semana == null) {
@@ -820,7 +821,7 @@ function telaSemana(seg) {
   const p = D.cfg().partida, s = R.saldos(D.todos(), p, dom);
   topoData(`${dataCurta(seg).slice(0, 5)} a ${dataCurta(dom).slice(0, 5)}`, seg === R.segundaDe(hoje) ? 'esta semana' : 'semana de ' + dom.slice(0, 4), seg, d => ir('semana/' + R.segundaDe(d)), 7);
   const mes = seg === R.segundaDe(hoje) ? hoje.slice(0, 7) : seg.slice(0, 7);
-  const noites = dias.filter(d => R.noite(d, vizinhos(R.idDe(d)).depois, R.agoraAbs(), D.cartao())?.estado === 'passou').map(d => d.data).sort();
+  const noites = dias.filter(d => R.noiteDe(D.todos(), d, R.agoraAbs(), D.cartao())?.estado === 'passou').map(d => d.data).sort();
   const soma = dias.reduce((n, d) => n + (R.lerDuracao(d.conducao) ?? 0), 0);
   $('#tela').replaceChildren(
     h('section', { class: 'folha argolas' }, s.semana != null
