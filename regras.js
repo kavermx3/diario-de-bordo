@@ -93,7 +93,7 @@ export const idValido = id => /^.{10}(_2)?$/.test(id ?? '') && dataValida(id.sli
 export const porId = (a, b) => idDe(a) < idDe(b) ? -1 : 1;
 
 /** Uma página só com CMR, notas ou Kms não é uma jornada. */
-const temTrabalho = d => !!(d.inicio || d.fim || lerDuracao(d.conducao) || lerDuracao(d.martelos));
+const temTrabalho = d => !!(d.inicio || d.fim || tempoTrabalho(d) || d.pausas?.length || prova(d).inicio); // também a que só tem pausas marcadas ou só o cartão mostra
 /** A jornada anterior e a seguinte a uma página. As contas de horas passam por cima das páginas sem trabalho. */
 export function vizinhas(dias, id) {
   const l = dias.filter(temTrabalho).sort(porId);
@@ -169,8 +169,11 @@ const maior = (a, b) => a == null ? b : b == null ? a : Math.max(a, b);
  */
 const prova = d => ({ ...d.doCartao, ...d.provado });
 export const conducaoDe = d => maior(lerDuracao(d.conducao), lerDuracao(prova(d).conducao));
-/** Condução + martelos. null = nada lançado. */
-export const tempoTrabalho = d => maior(totalDe(d), totalDe(prova(d)));
+/** Condução + martelos. null = nada lançado. O que não está escrito conta pelo menos o que o cartão mostra. */
+export function tempoTrabalho(d) {
+  const c = prova(d), v = k => lerDuracao(d[k]) == null ? c[k] : d[k];
+  return maior(totalDe({ conducao: v('conducao'), martelos: v('martelos') }), totalDe(c));
+}
 /**
  * "conducao" ou "martelos" por escrever: vazio, ou escrito de maneira que não se lê ("01:60"). O cartão só o diz se mostra a jornada
  * até ao fim e o outro total não passa do dele: um cartão lido a meio, ou com trabalho a menos, só dá um mínimo.
@@ -293,9 +296,11 @@ const ateOnde = (j, agora) => j.fim ?? (agora >= j.inicio && agora < j.fimJanela
 
 /** As pausas já fechadas de uma página, em minutos. */
 const pausasFechadas = (d, de = -Infinity, ate = Infinity) => pausasEntre({ pausas: d.pausas?.filter(p => p[1] != null) }, de, ate);
+/** Seguida ao vivo e sem a hora do fim: os totais são só até ao último acerto. */
+const semFim = d => !!d.vivo && jornada(d).fim == null;
 /** Falta a condução ou os martelos: não se sabe quanto trabalhou, a não ser que a condução já passe das 10 h ou ocupe a jornada toda. */
 function incompleta(d) {
-  if (porEscrever(d, 'conducao')) return true;
+  if (semFim(d) || porEscrever(d, 'conducao')) return true;
   const c = conducaoDe(d), j = jornada(d);
   return porEscrever(d, 'martelos') && c <= LIMITES.noite && !(j.amplitude != null && c >= j.amplitude - pausasFechadas(d, j.inicio, j.fim));
 }
@@ -321,7 +326,7 @@ export function noite(dia, seguinte, agora, cartao = null) {
     oMin = ate == null ? 0 : Math.max(0, Math.min(oMax, w - Math.max(0, ate - fecha)));
     if (cartao && cartao.de <= j.inicio && cartao.ate >= Math.min(fecha, s.fim ?? Infinity) && (s.fim == null || mostraTudo(cartao, s, w))) {
       // o que está escrito a mais do que no cartão também pode ter sido dentro das 24 h
-      const aMais = w - trabalhoEntre(cartao, s.inicio, s.fim ?? cartao.ate) - (s.fim == null ? Math.max(0, agora - cartao.ate) : 0);
+      const aMais = w - trabalhoEntre(cartao, s.inicio, s.fim ?? cartao.ate) - (s.fim == null ? Math.max(0, agora - cartao.ate - pausasEntre(seguinte, cartao.ate, agora)) : 0);
       oMin = trabalhoEntre(cartao, s.inicio, fecha); oMax = Math.max(oMin, Math.min(oMax, oMin + Math.max(0, aMais)));
     }
   }
@@ -366,11 +371,11 @@ export function noiteTachogram(cartao, dia, agora) {
 
 /** O cartão mostra o trabalho que está na página, a menos de 15 minutos? Se mostra menos do que isso, houve trabalho sem cartão e a conta exata não serve. */
 const mostraTudo = (cartao, j, feito) => trabalhoEntre(cartao, j.inicio, j.fim) >= (feito ?? 0) - 15;
-/** O trabalho que o cartão mostra na última jornada antes de "ate": para trás, até uma paragem de 7 h. */
-function ultimaNoCartao(cartao, ate) {
-  let n = 0, de = null;
-  for (const [a, b] of cartao.t.filter(([a]) => a < ate).reverse()) { if (de != null && de - b >= 420) break; n += Math.min(b, ate) - a; de = a; }
-  return n;
+/** A última jornada que o cartão mostra antes de "ate" (para trás, até uma paragem de 7 h) é a desta página sem início, com o trabalho que está nela? */
+function ultimaNoCartao(cartao, d, ate) {
+  let n = 0, de = null, fim = null;
+  for (const [a, b] of cartao.t.filter(([a]) => a < ate).reverse()) { if (de != null && de - b >= 420) break; n += Math.min(b, ate) - a; de = a; fim ??= Math.min(b, ate); }
+  return de != null && instante(de).data === d.data && (lerHora(d.fim) == null || finsPossiveis(d).some(f => Math.abs(f - fim) <= 15)) && n >= (tempoTrabalho(d) ?? 0);
 }
 /** O cartão lido cobre esta jornada inteira? */
 const noCartao = (cartao, j, feito) => !!cartao && j.fim != null && cartao.de <= j.inicio && cartao.ate >= j.fim && mostraTudo(cartao, j, feito);
@@ -380,7 +385,7 @@ const noCartao = (cartao, j, feito) => !!cartao && j.fim != null && cartao.de <=
  * Conta o pior caso (tudo no fim dela), para nunca prometer mais do que cabe.
  */
 function piorCaso(ja, w, dia, agora, semInicio = false) {
-  const j = jornada(dia), f = ja.fim ?? Math.max(ja.inicio + (w ?? 0), j.inicio - 420), total = Math.min(w ?? Infinity, f - ja.inicio), meia = meiaNoite(agora);
+  const j = jornada(dia), f = ja.fim ?? (w == null ? Math.min(j.inicio - 420, ja.inicio + ja.lim.a9) : Math.max(ja.inicio + w, j.inicio - 420)), total = Math.min(w ?? Infinity, f - ja.inicio), meia = meiaNoite(agora);
   // sem a hora do início também não se sabe se trabalhou de madrugada: conta que sim
   const deNoite = semInicio || tocaNoite(j.inicio, Math.max(agora, j.inicio) + 1) || (f > ja.inicio && tocaNoite(ja.inicio, f));
   const b = Math.max(f - total, (deNoite ? agora : meia) - DIA + 1);
@@ -531,7 +536,7 @@ export function reduzidosUsados(dias, partida, ate) {
   return n + partida.reduzidos;
 }
 
-const oQueFalta = d => ({ conducao: porEscrever(d, 'conducao'), martelos: porEscrever(d, 'martelos') });
+const oQueFalta = d => ({ ...(semFim(d) ? { fim: true } : {}), conducao: porEscrever(d, 'conducao'), martelos: porEscrever(d, 'martelos') });
 /** Todos os limites num dado minuto, do mais apertado ao mais folgado, com o que está lançado. */
 function limitesEm(dia, antes, s, agora, cartao) {
   // o trabalho de hoje que ainda não está separado em condução e martelos conta como condução
@@ -559,8 +564,8 @@ function limitesEm(dia, antes, s, agora, cartao) {
   }
   const feitoAntes = antes && !incompleta(antes) ? tempoTrabalho(antes) : null;
   let pior = !falta && ja?.inicio != null && !exato ? piorCaso(ja, feitoAntes, dia, agora) : null;
-  // sem a hora do início, o cartão só serve se a última jornada que mostra tiver o trabalho que está na página
-  if (ja && ja.inicio == null && !(cartao && cartao.de <= j.inicio - DIA && cartao.ate >= j.inicio && ultimaNoCartao(cartao, j.inicio) >= feito)) {
+  // sem a hora do início, o cartão só serve se a última jornada que mostra for a da página, com o trabalho todo
+  if (ja && ja.inicio == null && !(cartao && cartao.de <= j.inicio - DIA && cartao.ate >= j.inicio && ultimaNoCartao(cartao, antes, j.inicio))) {
     const f = fimMaisTarde(antes, ja, j);
     if (feitoAntes != null) pior = piorCaso({ inicio: f - feitoAntes, fim: f }, feitoAntes, dia, agora, true);
     else if (agora < f + DIA) falta = { data: antes.data, ate: f + DIA, ...oQueFalta(antes) };
@@ -605,7 +610,9 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   // nem, sem a hora a que acabou a que vem antes dessas, se houve 9 h de repouso
   else {
     const tras = vizinhas(dias, idDe(junto[0])).antes, jt = tras && jornada(paraContas(tras));
-    if (jt && jt.fim == null && primeiro - (jt.inicio ?? utcDe(tras.data, DIA - 1)) < DIA + 540) falta = { data: tras.data, fim: true };
+    // com os totais só até meio dessa, também não se sabe quanto trabalho dela ainda cai nas últimas 24 h
+    const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0);
+    if (jt && jt.fim == null && (primeiro - i < DIA + 540 || (semFim(tras) && agora < i + jt.lim.a9 + DIA))) falta = { data: tras.data, fim: true };
   }
   if (!falta?.inicio && !falta?.fim && (falta || l[0].ate)) {
     const horas = [...(antes ? [jornada(antes).inicio] : []), ...(cartao?.t ?? []).map(x => x[0])].filter(b => b != null && b < j.inicio).map(b => b + DIA);
@@ -621,7 +628,7 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
   if (falta) return { resta: null, falta, motivo: l[0], limites: l, esperas, avisos };
   if (l[0].tipo === 'semcartao') avisos.push({ tipo: 'cartao', data: antes.data, ate: Math.max(0, l[1].resta) });
   else if (l[0].ate && l.some(x => x.tipo === 'semcartao')) avisos.push({ tipo: 'cartao', data: antes.data });
-  if (antes && porEscrever(antes, 'martelos') && l.some(x => x.tipo === 'anterior' || x.tipo === 'semcartao')) avisos.push({ tipo: 'martelos', data: antes.data });
+  if (antes && porEscrever(antes, 'martelos') && incompleta(antes) && l.some(x => x.tipo === 'anterior' || x.tipo === 'semcartao')) avisos.push({ tipo: 'martelos', data: antes.data });
   if (s.semana == null) avisos.push({ tipo: 'partida' });
   if (emFalta.length) avisos.push({ tipo: 'conducao', datas: [...new Set(emFalta.map(x => x.data))], fim: emFalta.some(x => x.semFim) });
   return { resta, falta, motivo: l[0], limites: l, esperas, avisos };
