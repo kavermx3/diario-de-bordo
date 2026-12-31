@@ -103,7 +103,7 @@ export function vizinhas(dias, id) {
 /** A jornada que está a decorrer: a última começada, se ainda não tem fim. */
 export function emCurso(dias, agora) {
   const u = dias.filter(d => jornada(d).inicio <= agora && jornada(d).inicio != null).sort(porId).at(-1);
-  return u && !u.fim && agora < jornada(u).fimJanela ? u : null;
+  return u && jornada(u).fim == null && agora < jornada(u).fimJanela ? u : null;
 }
 
 /** O fim já marcado, visto deste minuto: na hora repetida de outubro, se a segunda ainda não chegou, foi a primeira. */
@@ -230,7 +230,9 @@ export function aoVivo(dia, agora) {
  */
 export function contado(dia) {
   const j = jornada(horasCertas(dia));
-  if (!dia.vivo || j.inicio == null || j.fim == null) return null;
+  if (!dia.vivo || j.fim == null || (j.inicio == null && !dia.acerto)) return null;
+  // sem o início, conta-se do último acerto em diante. Se esse trabalho cabe todo depois da hora do fim, o fim foi já depois da meia-noite
+  if (j.inicio == null && dia.acerto.em - dia.acerto.total >= j.fim) j.fim += DIA;
   // já confirmado depois do fim: vale esse total até ele confirmar outro. Mudar só um dos dois campos não tira horas.
   const t = dia.acerto?.em >= j.fim ? dia.acerto.total : contar(dia, j, j.fim);
   return t > (tempoTrabalho(dia) ?? -1) ? t : null;

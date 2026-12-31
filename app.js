@@ -426,7 +426,7 @@ function desfazerPagina(id, antes, depois, base = antes ?? R.paginaNova(id, []))
   if (!d) return;
   if (Object.keys(depois).every(k => k === 'alterado' || igual(d[k], depois[k])) && (antes || !(F.daPagina(id).length || (!F.abriu() && d.cmrs.some(c => c.id))))) return antes ? D.gravar(structuredClone(antes)) : D.apagar(id);
   const novo = structuredClone(d);
-  for (const k of Object.keys(depois)) if (k !== 'alterado' && !igual(depois[k], base[k]) && igual(d[k], depois[k])) novo[k] = structuredClone(base[k]);
+  for (const k of new Set([...Object.keys(depois), ...Object.keys(base)])) if (k !== 'alterado' && !igual(depois[k], base[k]) && igual(d[k], depois[k])) { if (base[k] === undefined) delete novo[k]; else novo[k] = structuredClone(base[k]); }
   D.gravar(novo);
 }
 
@@ -476,6 +476,7 @@ function trazerDoCartao() {
       const u = R.instante(r.ultima), n = (q, um, varios) => q ? `${q} ${q === 1 ? um : varios}` : '';
       avisar([`Cartão lido até ${curta(u.data)} às ${u.hora}.`, [n(r.novas, 'página nova', 'páginas novas'), n(r.completadas, 'atualizada', 'atualizadas'), n(r.diferentes, 'com hora diferente da sua, que não mexi', 'com hora diferente da sua, que não mexi')].filter(Boolean).join(', ') || 'Já estava tudo aqui',
         r.divergentes ? `${n(r.divergentes, 'página tem', 'páginas têm')} menos horas escritas do que o cartão: nas contas vale o cartão` : '',
+        r.semFim ? `Em ${curta(r.semFim)} você trabalhou depois do que o cartão mostra: escreva a hora em que terminou` : '',
         r.semHora ? 'O nome do arquivo não diz quando foi lido: confira a hora do fim da última jornada' : '',
         r.antigo ? 'Este arquivo é mais antigo do que o último: só preenchi o que faltava' : !partida.data && !r.partida ? 'Com este arquivo não dá para calcular os saldos desta semana' : ''].filter(Boolean).join('. ').replace('.. ', '. ') + '.', voltar, 'Desfazer', true);
       // o cartão acaba com ele parado, e já foi lido há um bocado: só ele sabe se voltou ao trabalho. Sem resposta, conta-se que sim
@@ -483,8 +484,8 @@ function trazerDoCartao() {
       if (parou != null) {
         const { id, desde } = r.parado, d = D.ler(id);
         if (!d) return;
-        const era = structuredClone(d), novo = parou ? ficouParado(d, desde, R.agoraAbs(), D.todos().some(x => R.idDe(x) !== id && R.jornada(x).inicio > desde)) : voltouAoTrabalho(d);
-        try { D.gravar(novo); } catch (e) { console.error(e); throw new Error('O celular não deixou guardar a sua resposta. Escreva a hora do fim nessa página.'); }
+        const era = structuredClone(d), novo = parou ? ficouParado(d, desde, R.agoraAbs(), D.todos().some(x => R.idDe(x) !== id && R.jornada(x).inicio > desde)) : voltouAoTrabalho(d, desde);
+        try { D.gravar(novo); } catch (e) { console.error(e); throw new Error('O celular não deixou guardar a sua resposta.' + (parou ? ' Escreva a hora do fim nessa página.' : '')); }
         // "Desfazer" também tira esta resposta
         const i = antes.findIndex(([x]) => x === id);
         if (i >= 0) depois[i] = structuredClone(novo); else { antes.push([id, era]); depois.push(structuredClone(novo)); }
