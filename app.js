@@ -337,6 +337,8 @@ function avisosNoite(dia, data) {
   // 2. as 24 h desta jornada
   const n = R.noiteDe(D.todos(), dia, agora, cartao);
   if (!n) return sai;
+  // só a página da última jornada diz quanto ainda pode trabalhar: aqui fica o que já passou
+  if (n.segue && !n.duvida && !['passou', 'talvez'].includes(n.estado)) return [...sai, ['', `As 24 h desta jornada só fecham às ${horaDe(n.fecha, data)}. Quanto ainda pode trabalhar está na página de ${curta(n.segue.data)}${n.segue.parte === 2 ? ', 2.ª jornada' : ''}.`]];
   if (n.duvida && n.estado !== 'passou') return [...sai, ['ambar', `Não dá para fechar a conta das 24 h desta jornada: a hora do início de ${curta(n.duvida.data)} não bate com o cartão. Abra a página de ${curta(n.duvida.data)} e escolha a certa.`]];
   const ate = horaDe(n.fecha, data);
   if (n.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h. Somou ${f(n.min)}${n.max > n.min ? ` a ${f(n.max)}` : ''} até ${ate}${n.entra ? `, já com o começo da jornada de ${curta(depois.data)}` : ''}.`]);
@@ -349,7 +351,7 @@ function avisosNoite(dia, data) {
   else if (!n.propria && n.fim == null && R.tocaNoite(n.inicio, n.inicio + R.jornada(dia).lim.a9)) sai.push(n.trabalho >= R.LIMITES.noite
     ? ['ambar', `Você já tem ${f(n.trabalho)} de trabalho. Termine antes da meia-noite: depois dela, o máximo é 10 h.`]
     : ['', 'Se trabalhar depois da meia-noite, esta jornada passa a ser noturna: no máximo 10 h de trabalho (condução + martelos).']);
-  const rc = R.recomeco(n);
+  const rc = !n.segue && agora < n.fecha && R.recomeco(n);
   if (rc && n.estado !== 'passou') {
     const quanto = n.trabalho == null ? 'as horas dela somam com as de hoje, e o máximo é 10 h' : n.resta > 0 ? `só pode trabalhar mais ${f(n.resta)} até ${horaDe(n.fecha, data)}` : `passa das 10 h`;
     sai.push(['ambar', rc.livre5 ? `Próxima jornada: se começar antes das 05:00, ${quanto}. Das 05:00 em diante, esse limite não conta.`
@@ -368,7 +370,7 @@ function painelNoite(dia, data) {
   const a = antes && !R.duvidaInicio(antes) && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
   const n = R.noiteDe(D.todos(), dia, agora, cartao);
-  if (n && !n.duvida && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
+  if (n && (n.estado === 'passou' || (!n.duvida && !n.segue)) && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
   return sai;
 }
 
@@ -394,7 +396,7 @@ const textoFalta = x => x.cartao ? `a hora do início de ${curta(x.data)} não b
   : x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
   : x.fim ? `falta a hora do fim da jornada de ${curta(x.data)}. Sem ela, não sei se você teve 9 h de repouso.`
   : `${x.conducao ? `falta a condução${x.martelos ? ' e os martelos' : ''}` : 'faltam os martelos'} de ${curta(x.data)}${x.martelos ? ' (se não houve martelos, escreva 0:00)' : ''}. As 24 h dessa jornada só fecham às ${R.instante(x.ate).hora} e contam juntas.`;
-const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
+const possoAgora = dia => { const agora = R.agoraAbs(); return R.jaComecouOutra(D.todos(), dia, agora) ? null : R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
 const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return c === R.instante(abs).hora ? '' : ` (${c} no celular)`; };
 /** O início escrito e o do cartão não batem, por mais de 3 h: fica o que ele disser. */

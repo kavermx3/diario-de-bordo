@@ -97,7 +97,7 @@ const temTrabalho = d => !!(d.inicio || d.fim || tempoTrabalho(d) || d.pausas?.l
 /** A jornada anterior e a seguinte a uma página. As contas de horas passam por cima das páginas sem trabalho. */
 export function vizinhas(dias, id) {
   const l = dias.filter(temTrabalho).sort(porId);
-  return { antes: l.filter(d => idDe(d) < id).at(-1), depois: l.find(d => idDe(d) > id && d.inicio) };
+  return { antes: l.filter(d => idDe(d) < id).at(-1), depois: l.find(d => idDe(d) > id) };
 }
 
 /** A jornada que está a decorrer: a última começada, se ainda não tem fim. */
@@ -314,7 +314,6 @@ export function tirarFimDoCartao(d) {
   if (d.provado) { d.provado = { ...d.provado }; delete d.provado.fim; }
   return fim;
 }
-/** O mesmo, sem mexer na página: as contas não esperam que ela seja gravada. */
 /**
  * Guarda um acerto novo, depois de tirarFimDoCartao não ter tirado nada. O acerto de antes podia explicar o trabalho a mais (foi feito
  * até à hora do fim); o novo, confirmado depois dessa hora, já não o diz. Nesse caso a hora do fim fica, e passa a ser dele.
@@ -323,6 +322,7 @@ export function novoAcerto(d, a) {
   d.acerto = a;
   if (tirarFimDoCartao(structuredClone(d))) { d.doCartao = { ...d.doCartao }; delete d.doCartao.fim; }
 }
+/** A página já sem esse fim, sem mexer nela: as contas não esperam que ela seja gravada. */
 const semFimDuvidoso = d => { const c = d && { ...d }; return c && tirarFimDoCartao(c) ? c : d; };
 /** O trabalho escrito não cabe entre o início e o fim: alguma das horas está errada. */
 export const naoCabe = d => { const { amplitude } = jornada(d); return amplitude != null && (totalDe(d) ?? 0) > amplitude + 5; };
@@ -397,13 +397,21 @@ export function noite(dia, seguinte, agora, cartao = null) {
   return r;
 }
 
+/** A jornada seguinte a esta página, se já começou (ou se não se sabe quando). Daí em diante, quanto ainda pode trabalhar só se diz na página dela. */
+export function jaComecouOutra(dias, dia, agora) {
+  const s = vizinhas(dias, idDe(dia)).depois, i = s ? jornada(paraContas(s)).inicio : Infinity;
+  return i == null || i <= agora ? s : null;
+}
 /**
- * O mesmo para uma página do diário: se a jornada seguinte está em curso, conta o que já trabalhou até este minuto.
- * "duvida" = a hora do início da seguinte não bate com o cartão e muda esta conta: fica só o que é desta jornada.
+ * As 24 h de uma página do diário, com o que a jornada seguinte já trabalhou até este minuto.
+ * "duvida" = a hora do início da seguinte não bate com o cartão: fica só o que é desta jornada.
+ * "segue" = a seguinte já começou e as 24 h ainda estão abertas: o que sobra não se mostra aqui, só na página dela.
  */
 export function noiteDe(dias, dia, agora, cartao) {
-  const s = vizinhas(dias, idDe(dia)).depois, n = noite(dia, s && aoVivo(s, agora), agora, cartao), duvida = n?.entra && n.estado !== 'livre' && duvidaInicio(s);
-  return duvida ? { ...noite(dia, null, agora, cartao), duvida } : n;
+  const s = vizinhas(dias, idDe(dia)).depois, n = noite(dia, s && aoVivo(s, agora), agora, cartao);
+  if (!n || !s) return n;
+  const q = duvidaInicio(s), duvida = q && jornada(s).inicio < n.fecha ? q : null, r = duvida ? noite(dia, null, agora, cartao) : n;
+  return { ...r, duvida, segue: agora < r.fecha ? jaComecouOutra(dias, dia, agora) : null };
 }
 
 /** Depois de terminar: o que acontece se recomeçar com 9 h de repouso. null = as 24 h já fecharam, sem risco. */
