@@ -275,10 +275,13 @@ function horasCertas(d) {
   const c = prova(d), r = { ...d }, ini = lerHora(d.inicio), ini2 = lerHora(c.inicio);
   if (ini2 != null && (ini == null || ini2 < ini)) r.inicio = c.inicio;
   if (lerHora(d.fim) == null) return r;
-  // com o início do cartão, o fim escrito cairia noutro dia: alguma das horas está errada, e não se sabe a do fim
-  if (ini != null && jornada(r).fim !== jornada(d).fim) return { ...r, fim: '' };
-  if (lerHora(c.fim) != null && jornada({ ...r, fim: c.fim }).fim > jornada(r).fim) r.fim = c.fim;
-  return r;
+  // o dia em que o fim cai depende do início. Vale o mais tarde: com as horas escritas, com o início do cartão, ou com as duas do cartão
+  const dele = ini2 == null ? d.inicio : c.inicio, casos = [[ini == null ? dele : d.inicio, d.fim], [dele, d.fim], [dele, c.fim]].filter(x => lerHora(x[1]) != null).map(([inicio, fim]) => ({ inicio, fim, em: jornada({ ...d, inicio, fim }).fim }));
+  const certo = casos.reduce((x, y) => y.em > x.em ? y : x);
+  r.fim = certo.fim;
+  if (jornada(r).fim === certo.em) return r;
+  // do início mais cedo a esse fim são 24 h ou mais: uma das horas escritas está errada. Se é a do início, vale a do cartão; senão, não se sabe o fim
+  return certo === casos[0] ? { ...r, fim: '' } : { ...r, inicio: certo.inicio };
 }
 /**
  * O fim que veio do cartão deixa de valer se ele escreveu mais trabalho do que o cartão mostra: esse trabalho foi sem o cartão, e pode

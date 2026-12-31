@@ -56,9 +56,13 @@ function perguntar(titulo, texto, sim, nao = 'Cancelar', classe = 'botao perigo 
   });
 }
 
-/** Com uma hora a meio, as contas da antiga não ficam à vista. Voltam já refeitas: "guardar" espera 250 ms. */
+/** Com uma hora a meio, as contas da antiga não ficam à vista. Voltam pouco depois, já refeitas, para nada se mexer debaixo do dedo. */
 let mostrarContas;
-function esconder(sim, ja) { clearTimeout(mostrarContas); const muda = () => $('#tela').classList.toggle('a-meio', sim); if (sim || ja) muda(); else mostrarContas = setTimeout(muda, 300); }
+function esconder(sim, ja) {
+  clearTimeout(mostrarContas);
+  const muda = () => $('#tela').classList.toggle('a-meio', sim);
+  if (sim || ja) muda(); else mostrarContas = setTimeout(() => { relogio?.(); muda(); }, 300);
+}
 /** Campo de horas: digita-se 629 e aparece 6:29. "tipo" = hora (até 23:59) ou duracao. */
 function campoHora(rotulo, valor, mudou, { tipo = 'hora', agora, rodape, dica, dia = false, acabou } = {}) {
   const id = 'c' + ++seq;
