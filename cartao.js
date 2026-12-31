@@ -214,8 +214,11 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
       saida: j.paisDe, chegada: fechada ? j.paisAte : '', repouso: rep, semanalHoras: rep[0] === 's' ? hm(j.repouso) : '',
     };
     const velha = mapa.get(id), d = structuredClone(velha ?? R.paginaNova(id, [])), dc = { ...d.doCartao };
+    // a página já tem o fim e o cartão foi lido antes dele: os totais do cartão são só até ali
+    const parcial = velha && R.jornada(velha).fim > Math.max(j.ate, ate), aMao = ['conducao', 'martelos'].some(k => d[k] !== '' && d[k] !== dc[k]);
     let mudou = !velha;
     for (const [k, novo] of Object.entries(v)) {
+      if (parcial && aMao && (k === 'conducao' || k === 'martelos')) continue; // não se juntam aos que ele escreveu, que são da jornada toda
       if (novo === '' || (d[k] !== '' && (antigo || d[k] !== dc[k]))) continue;
       if (d[k] !== novo) { d[k] = novo; mudou = true; }
       dc[k] = novo;
@@ -227,7 +230,8 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     // a contagem ao vivo acerta-se pelo cartão. Já fechada: o total é o dele até onde ele chega.
     const aberta = j === ultima && !fechada && !d.fim, em = aberta ? sabidoAte(j) : Math.max(j.ate, Math.min(ate, R.jornada(d).fim ?? j.ate));
     const total = j.conducao + j.martelos; // um acerto feito à mão mais tarde só vale se não for menos do que o cartão prova
-    if ((aberta || velha?.vivo || (velha && !velha.fim)) && !(d.acerto?.em >= em && d.acerto.total >= total)) { d.acerto = { em, total }; mudou = true; }
+    if ((aberta || velha?.vivo || (velha && !velha.fim) || (parcial && !aMao)) && !(d.acerto?.em >= em && d.acerto.total >= total)) { d.acerto = { em, total }; mudou = true; }
+    if (parcial && !aMao && !d.vivo) { d.vivo = true; mudou = true; } // daí até ao fim conta tudo como trabalho, até ele escrever os dois totais
     if (aberta || (velha?.vivo && d.pausas)) { const p = pausasCertas(j, d.pausas, ate, !aberta); if (JSON.stringify(p) !== JSON.stringify(d.pausas ?? [])) { d.pausas = p; mudou = true; } }
     if (!mudou && !outraProva) continue;
     d.doCartao = dc; d.provado = provado;

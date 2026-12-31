@@ -370,7 +370,7 @@ const AVISO_POSSO = {
   cartao: a => a.ate == null ? `Para eu dizer quanto ganha se esperar, traga o arquivo do cartão com a jornada de ${curta(a.data)}.` : `Pode ter mais tempo, até ${R.fmtDuracao(a.ate)}. Para a conta certa, traga o arquivo do cartão com a jornada de ${curta(a.data)}.`,
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
-  conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
+  conducao: a => `Falta a condução certa de ${a.datas.map(curta).join(', ')}: contei o mais que pode ter sido. Escreva ${a.fim ? 'a hora do fim, ' : ''}a condução e os martelos ${a.datas.length > 1 ? 'desses dias' : 'desse dia'}, para o limite da semana ficar certo.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
 };
 const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
