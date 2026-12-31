@@ -296,7 +296,7 @@ export function comecouMesmo(d) {
   for (const k of ['provado', 'doCartao']) if (r[k]) delete r[k].inicio;
   const de = jornada(d).inicio, ate = jornada({ ...d, inicio: q.cartao }).inicio, mais = (em, total) => ({ em, total: Math.min(DIA, total + ate - de - pausasEntre(d, de, ate)) });
   const fechada = !d.vivo && lerHora(d.fim) != null; // na que não foi seguida ao vivo, o total está nos campos
-  if (fechada) r.vivo = true;
+  r.vivo = true; // mesmo sem a hora do fim: quando ele a escrever, conta tudo até lá
   if (fechada && !incompleta(d)) r.acerto = mais(fimNasContas(r), tempoTrabalho(d));
   else if (d.acerto) r.acerto = mais(d.acerto.em, d.acerto.total);
   return r;
@@ -315,6 +315,14 @@ export function tirarFimDoCartao(d) {
   return fim;
 }
 /** O mesmo, sem mexer na página: as contas não esperam que ela seja gravada. */
+/**
+ * Guarda um acerto novo, depois de tirarFimDoCartao não ter tirado nada. O acerto de antes podia explicar o trabalho a mais (foi feito
+ * até à hora do fim); o novo, confirmado depois dessa hora, já não o diz. Nesse caso a hora do fim fica, e passa a ser dele.
+ */
+export function novoAcerto(d, a) {
+  d.acerto = a;
+  if (tirarFimDoCartao(structuredClone(d))) { d.doCartao = { ...d.doCartao }; delete d.doCartao.fim; }
+}
 const semFimDuvidoso = d => { const c = d && { ...d }; return c && tirarFimDoCartao(c) ? c : d; };
 /** O trabalho escrito não cabe entre o início e o fim: alguma das horas está errada. */
 export const naoCabe = d => { const { amplitude } = jornada(d); return amplitude != null && (totalDe(d) ?? 0) > amplitude + 5; };

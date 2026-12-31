@@ -585,7 +585,7 @@ function telaDia(id) {
     digitado.novo = false;
     const antes = structuredClone(dia), tirado = R.tirarFimDoCartao(dia);
     const a = (dia.vivo || R.trabalhoAoVivo(dia, R.agoraAbs()) != null) && R.acertoDosDois(dia, digitado), novo = a && !mesmo(a, dia.acerto);
-    if (novo) dia.acerto = a;
+    if (novo) R.novoAcerto(dia, a);
     if (novo || tirado) guardar();
     if (!tirado) return;
     setTimeout(refazerTela); // só depois de se saber se passou para outro campo
@@ -607,12 +607,13 @@ function telaDia(id) {
   };
   const confirmarTotais = () => {
     largarHora(); if (!R.porConfirmar(dia, R.agoraAbs())) return refazer(); // o botão era dos totais de antes
-    const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
-    dia.acerto = a; digitado = { id }; guardar(true);
+    const antes = dia.acerto, era = dia.doCartao, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
+    R.novoAcerto(dia, a); digitado = { id }; guardar(true);
     avisar(`Certo: ${R.fmtDuracao(a.total)} de trabalho.`, () => {
       const d = structuredClone(D.ler(id));
       if (!d || !mesmo(d.acerto, a)) return;
       if (antes) d.acerto = antes; else delete d.acerto;
+      if (era?.fim && d.fim === era.fim) d.doCartao = { ...d.doCartao, fim: era.fim };
       D.gravar(d); desenhar();
     }, 'Desfazer');
   };
