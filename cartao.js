@@ -173,8 +173,8 @@ function pausasCertas(j, marcadas, ate, terminou) {
   let antes = j.de;
   for (const x of j.atos) if (x.a >= TRAB) { if (x.de > antes) l.push([antes, x.de]); antes = Math.max(antes, x.ate ?? x.de); }
   if (sabe > antes) l.push([antes, sabe]);
-  // 5 min de folga: o toque no celular e o tacógrafo nunca batem certo
-  const depois = (marcadas ?? []).filter(([a, b]) => b == null ? a >= sabe - 5 : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
+  // 5 min de folga: o toque no celular e o tacógrafo nunca batem certo. Se o cartão mostra que recomeçou depois do toque, não há folga
+  const depois = (marcadas ?? []).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
   // se o cartão já mostra repouso e ele não terminou, está em pausa desde aí
   return [...l, ...(depois.length || terminou || j.aberta || ate <= sabe ? depois : [[sabe, null]])];
 }

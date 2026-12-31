@@ -305,6 +305,7 @@ const dezH = R.fmtDuracao(R.LIMITES.noite);
 
 /** Avisos curtos para o alto da página do dia. Devolve [classe, texto]. */
 function avisosNoite(dia, data) {
+  const p = possoAgora(dia); // nenhum aviso pode prometer mais do que a conta toda
   dia = R.aoVivo(dia, R.agoraAbs());
   const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   // 1. as 24 h da jornada anterior ainda estavam abertas quando esta começou
@@ -314,7 +315,10 @@ function avisosNoite(dia, data) {
     if (a.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h nas 24 h que começaram em ${de}. Somou ${f(a.min)}${a.max > a.min ? ` a ${f(a.max)}` : ''} até ${ate}.`]);
     else if (a.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: pode ter passado das 10 h nas 24 h que começaram em ${de}. Somou até ${f(a.max)}. Confira o que trabalhou antes das ${ate}.`]);
     else if (a.estado === 'falta') sai.push(['ambar', `As 24 h da jornada de ${de} só fecham às ${ate}. Lance a condução e os martelos daquele dia, para eu dizer quanto ainda pode trabalhar.`]);
-    else if (agora < a.fecha) sai.push(['ambar', a.resta > 0 ? `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, só pode trabalhar mais ${f(a.resta)}.` : `As 24 h da jornada de ${de} só fecham às ${ate}. Até lá, não pode trabalhar mais: já tem ${dezH}.`]);
+    else if (agora < a.fecha) {
+      const sobra = R.sobraCerta(p, a.resta);
+      sai.push(['ambar', `As 24 h da jornada de ${de} só fecham às ${ate}.${sobra == null ? '' : a.resta <= 0 ? ` Até lá, não pode trabalhar mais: já tem ${dezH}.` : sobra > 0 ? ` Até lá, só pode trabalhar mais ${f(sobra)}.` : ' Já não pode trabalhar mais agora.'}`]);
+    }
   }
   // 2. as 24 h desta jornada
   const n = R.noite(dia, depois, agora, cartao);
@@ -322,7 +326,10 @@ function avisosNoite(dia, data) {
   const ate = horaDe(n.fecha, data);
   if (n.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h. Somou ${f(n.min)}${n.max > n.min ? ` a ${f(n.max)}` : ''} até ${ate}${n.entra ? `, já com o começo da jornada de ${curta(depois.data)}` : ''}.`]);
   else if (n.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: com o começo da jornada de ${curta(depois.data)}, pode ter passado das 10 h até ${ate}. Somou até ${f(n.max)}.`]);
-  else if (n.propria && n.fim == null) sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho (condução + martelos) até ${ate}.${n.resta == null ? '' : n.resta > 0 ? ` Ainda pode trabalhar ${f(n.resta)}.` : ' Já não pode trabalhar mais.'}`]);
+  else if (n.propria && n.fim == null) {
+    const sobra = R.sobraCerta(p, n.resta);
+    sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho (condução + martelos) até ${ate}.${sobra == null ? '' : sobra > 0 ? ` Ainda pode trabalhar ${f(sobra)}.` : ' Já não pode trabalhar mais.'}`]);
+  }
   else if (n.propria && n.estado === 'falta') sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho até ${ate}. Lance a condução e os martelos, para eu fazer a conta.`]);
   else if (!n.propria && n.fim == null && R.tocaNoite(n.inicio, n.inicio + R.jornada(dia).lim.a9)) sai.push(n.trabalho >= R.LIMITES.noite
     ? ['ambar', `Você já tem ${f(n.trabalho)} de trabalho. Termine antes da meia-noite: depois dela, o máximo é 10 h.`]
@@ -341,33 +348,34 @@ function painelNoite(dia, data) {
   const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   const t = R.tempoTrabalho(dia);
   sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
+  if (possoAgora(dia)?.falta) return sai; // sem a conta toda, a barra mostrava horas que podem não existir
   dia = R.aoVivo(dia, agora);
   const a = antes && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
   const n = R.noite(dia, depois, agora, cartao);
-  if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno: ainda posso trabalhar', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
+  if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
   return sai;
 }
 
 // ---------- quanto ainda posso conduzir ----------
 const MOTIVO = {
   dia: l => `condução do dia, no máximo ${R.fmtDuracao(l.teto)}`, semana: () => '56 h por semana', bissemanal: () => '90 h em duas semanas',
-  amplitude: l => `amplitude de ${l.teto / 60} h, até ${R.instante(l.fecho).hora}`,
-  anterior: l => `trabalho noturno, 24 h da jornada anterior, até ${R.instante(l.ate).hora}`,
-  tachogram: l => `trabalho noturno como o Tachogram conta, até ${R.instante(l.ate).hora}`,
+  amplitude: l => `amplitude de ${l.teto / 60} h, até ${horaDe(l.fecho, hojeIso())}`,
+  anterior: l => `trabalho noturno, 24 h da jornada anterior, até ${horaDe(l.ate, hojeIso())}`,
+  tachogram: l => `trabalho noturno como o Tachogram conta, até ${horaDe(l.ate, hojeIso())}`,
   semcartao: l => `trabalho noturno. Sem o cartão da jornada de ${curta(l.data)}, conto o pior caso`,
   noite: l => l.seCruzar ? 'trabalho noturno, se passar da meia-noite' : 'trabalho noturno desta jornada, 10 h com os martelos',
 };
 const AVISO_POSSO = {
   cartao: a => a.ate == null ? `Para eu dizer quanto ganha se esperar, traga o arquivo do cartão com a jornada de ${curta(a.data)}.` : `Pode ter mais tempo, até ${R.fmtDuracao(a.ate)}. Para a conta certa, traga o arquivo do cartão com a jornada de ${curta(a.data)}.`,
-  martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei zero.`,
+  martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
   conducao: a => `Falta a condução de ${a.datas.map(curta).join(', ')}: o limite da semana pode ser menor.`,
   repouso: a => `Não teve 9 h de repouso antes desta jornada: a condução do dia e a amplitude contam desde as ${horaDe(a.desde, hojeIso())}.`,
-  fim: a => `Falta a hora do fim da jornada de ${curta(a.data)}: sem ela, não sei se teve 9 h de repouso. Se não teve, pode conduzir menos do que mostro.`,
 };
 const textoFalta = x => x.inicio ? `falta a hora do início da jornada de ${curta(x.data)}. Não houve 9 h de repouso certas depois dela, por isso as duas contam juntas.`
-  : `falta a condução${x.soConducao ? '' : ' e os martelos'} de ${curta(x.data)}. As 24 h dessa jornada só fecham às ${R.instante(x.ate).hora} e contam juntas.`;
+  : x.fim ? `falta a hora do fim da jornada de ${curta(x.data)}. Sem ela, não sei se você teve 9 h de repouso.`
+  : `${x.conducao ? `falta a condução${x.martelos ? ' e os martelos' : ''}` : 'faltam os martelos'} de ${curta(x.data)}${x.martelos ? ' (se não houve martelos, escreva 0:00)' : ''}. As 24 h dessa jornada só fecham às ${R.instante(x.ate).hora} e contam juntas.`;
 const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
 const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return c === R.instante(abs).hora ? '' : ` (${c} no celular)`; };
@@ -537,7 +545,7 @@ function telaDia(id) {
   };
   const confirmarTotais = () => {
     const antes = dia.acerto, a = { em: Math.max(R.agoraAbs(), R.jornada(dia).fim ?? 0), total: R.tempoTrabalho(dia) };
-    dia.acerto = a; guardar(true);
+    dia.acerto = a; digitado = { id }; guardar(true);
     avisar(`Certo: ${R.fmtDuracao(a.total)} de trabalho.`, () => {
       const d = structuredClone(D.ler(id));
       if (!d || !mesmo(d.acerto, a)) return;
