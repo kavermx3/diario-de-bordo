@@ -35,6 +35,8 @@ export function limparDia(bruto) {
   if (Array.isArray(bruto.pausas)) {
     const n = Number.isFinite, l = bruto.pausas.slice(-300).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] > x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
     if (l.length) d.pausas = l;
+    // a pausa que foi uma leitura do cartão a fechar, e não ele
+    if (l.some(p => p[1] === bruto.pausaLida && p[1] !== null)) d.pausaLida = bruto.pausaLida;
   }
   if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 2880) d.acerto = { em: bruto.acerto.em, total: bruto.acerto.total };
   if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto

@@ -122,10 +122,10 @@ export function ondeMarcar(campo, idTela, dias, agora) {
   if (fim != null && fim <= agora && agora - fim < 420)
     return { erro: `Você terminou às ${instante(fim).hora}, há ${fmtDuracao(agora - fim)}. Se foi só uma pausa, apague a hora do fim. Se é outra jornada, escreva a hora à mão.` };
   // com a jornada ainda aberta, só nos primeiros 15 min é que o toque corrige o início: depois apagava o que já trabalhou
-  const aberta = ult && !ult.fim ? jornada(ult).inicio : null;
+  const aberta = ult && fim == null ? jornada(ult).inicio : null;
   if (aberta != null && (ult.data === hoje ? agora - aberta > 15 : agora - aberta < 420))
     return { erro: `A jornada que começou às ${instante(aberta).hora} está sem a hora do fim. Se já acabou, escreva essa hora e toque aqui outra vez. Se só voltou de uma pausa, não marque um início novo.` };
-  const p1 = pagina(hoje), semFim = ult && !ult.fim && ult.data !== hoje ? ult.data : null;
+  const p1 = pagina(hoje), semFim = ult && fim == null && ult.data !== hoje ? ult.data : null;
   const id = p1?.inicio && jornada(p1).fim != null && fimJa(jornada(p1), agora) <= agora ? hoje + '_2' : hoje;
   return { id, semFim };
 }
