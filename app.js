@@ -318,11 +318,12 @@ const dezH = R.fmtDuracao(R.LIMITES.noite);
 
 /** Avisos curtos para o alto da página do dia. Devolve [classe, texto]. */
 function avisosNoite(dia, data) {
+  if (R.duvidaInicio(dia)) return []; // sem se saber quando começou, as 24 h podem ser outras
   const p = possoAgora(dia); // nenhum aviso pode prometer mais do que a conta toda
   dia = R.aoVivo(dia, R.agoraAbs());
   const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   // 1. as 24 h da jornada anterior ainda estavam abertas quando esta começou
-  const a = antes && R.noite(antes, dia, agora, cartao);
+  const a = antes && !R.duvidaInicio(antes) && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.estado !== 'livre') {
     const ate = horaDe(a.fecha, data), de = curta(antes.data);
     if (a.estado === 'passou') sai.push(['mal', `Trabalho noturno: passou das 10 h nas 24 h que começaram em ${de}. Somou ${f(a.min)}${a.max > a.min ? ` a ${f(a.max)}` : ''} até ${ate}.`]);
@@ -361,9 +362,9 @@ function painelNoite(dia, data) {
   const agora = R.agoraAbs(), { antes, depois } = vizinhos(R.idDe(dia)), cartao = D.cartao(), sai = [], f = R.fmtDuracao;
   const t = R.tempoTrabalho(dia);
   sai.push(h('p', { class: 'dica' }, t == null ? 'O tempo de trabalho é a condução mais os martelos, sem as pausas.' : `Tempo de trabalho: ${f(t)} (condução + martelos)`));
-  if (possoAgora(dia)?.falta) return sai; // sem a conta toda, a barra mostrava horas que podem não existir
+  if (possoAgora(dia)?.falta || R.duvidaInicio(dia)) return sai; // sem a conta toda, a barra mostrava horas que podem não existir
   dia = R.aoVivo(dia, agora);
-  const a = antes && R.noite(antes, dia, agora, cartao);
+  const a = antes && !R.duvidaInicio(antes) && R.noite(antes, dia, agora, cartao);
   if (a?.entra && a.resta != null && a.estado !== 'livre' && (agora < a.fecha || a.estado !== 'ok')) sai.push(saldo(`Noturno, 24 h de ${curta(antes.data)}`, a.resta, R.LIMITES.noite, `Trabalho: ${f(a.max)} de ${dezH}, até ${horaDe(a.fecha, data)}`));
   const n = R.noite(dia, depois, agora, cartao);
   if (n && n.estado !== 'livre' && n.resta != null) sai.push(saldo('Noturno, 24 h desta jornada', n.resta, R.LIMITES.noite, `Trabalho: ${f(n.max)} de ${dezH}, até ${horaDe(n.fecha, data)}`));
@@ -395,16 +396,17 @@ const textoFalta = x => x.cartao ? `a hora do início de ${curta(x.data)} não b
 const possoAgora = dia => { const agora = R.agoraAbs(); return R.aindaPosso(R.aoVivo(dia, agora), vizinhos(R.idDe(dia)).antes, D.todos(), D.cfg().partida, agora, D.cartao()); };
 /** A mesma hora no relógio do celular, se ele não estiver na hora de Portugal. */
 const noCelular = abs => { const a = new Date(abs * 6e4), c = `${String(a.getHours()).padStart(2, '0')}:${String(a.getMinutes()).padStart(2, '0')}`; return c === R.instante(abs).hora ? '' : ` (${c} no celular)`; };
-/** O início escrito e o do cartão não batem, por mais de 3 h: fica o que ele disser. Se for o escrito, o cartão deixa de contar para esta hora. */
+/** O início escrito e o do cartão não batem, por mais de 3 h: fica o que ele disser. */
 function acertarInicio({ id, data, escrito, cartao }, doCartao) {
   largarHora();
-  const d = structuredClone(D.ler(id)), antes = structuredClone(d);
-  if (d?.inicio !== escrito) return desenhar();
-  if (doCartao) d.inicio = cartao;
-  else for (const k of ['provado', 'doCartao']) if (d[k]) delete d[k].inicio;
+  const antes = structuredClone(D.ler(id));
+  if (antes?.inicio !== escrito) return desenhar();
+  const d = doCartao ? { ...structuredClone(antes), inicio: cartao } : R.comecouMesmo(antes);
   D.gravar(d); desenhar();
   avisar(`Certo: a jornada de ${curta(data)} começou às ${doCartao ? cartao : escrito}.`, () => { desfazerPagina(id, antes, d); desenhar(); }, 'Desfazer');
 }
+const botoesInicio = x => [h('button', { type: 'button', class: 'botao cheio largo', onclick: () => acertarInicio(x, true) }, `Comecei às ${x.cartao}, como no cartão`),
+  h('button', { type: 'button', class: 'botao largo', onclick: () => acertarInicio(x, false) }, `Comecei mesmo às ${x.escrito}`)];
 /** Quanto falta para parar de trabalhar, contado ao vivo. */
 function folhaVivo(dia) {
   const agora = R.agoraAbs(), feito = R.trabalhoAoVivo(dia, agora), f = R.fmtDuracao, p = feito != null && possoAgora(dia);
@@ -414,8 +416,7 @@ function folhaVivo(dia) {
   const estado = pausa != null ? `Em pausa desde as ${horaDe(pausa, base)}. ` : '';
   const sai = [h('p', { class: 'rotulo' }, 'Ainda posso trabalhar')];
   if (p.falta) sai.push(h('p', { class: 'numerao' }, '?'), h('p', { class: 'recado mal' }, `${estado}Não dá para dizer: ${textoFalta(p.falta)}`),
-    ...(p.falta.cartao ? [h('button', { type: 'button', class: 'botao cheio largo', onclick: () => acertarInicio(p.falta, true) }, `Comecei às ${p.falta.cartao}, como no cartão`),
-      h('button', { type: 'button', class: 'botao largo', onclick: () => acertarInicio(p.falta, false) }, `Comecei mesmo às ${p.falta.escrito}`)] : []));
+    ...(p.falta.cartao ? botoesInicio(p.falta) : []));
   else sai.push(h('p', { class: 'numerao' + (l.resta <= 0 ? ' mal' : '') }, f(Math.max(0, l.resta))),
     h('p', { class: 'recado' + (l.resta <= 0 ? ' mal' : l.resta <= 60 ? ' ambar' : '') }, l.resta <= 0
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`
@@ -657,6 +658,8 @@ function telaDia(id) {
     const rec = [];
     const r = (cls, t) => rec.push(h('p', { class: 'recado ' + cls }, t));
     if (j.anterior) r('ambar', `Entre a jornada de ${curta(j.anterior.data)} e esta ${semInicio ? 'pode ter parado só' : j.anterior.fim ? 'parou' : 'parou no máximo'} ${R.fmtDuracao(Math.max(0, j.parou))}. Com menos de 9 h não é repouso diário: ${semInicio ? 'as duas contam juntas, e falta a hora do início da primeira' : `a condução do dia e a amplitude contam desde as ${horaDe(j.desde, data)}`}.`);
+    // com a contagem no alto da página, a pergunta já está lá
+    const q = R.duvidaInicio(dia); if (q && !possoAgora(dia)?.falta) { r('mal', maiuscula(textoFalta(q))); rec.push(...botoesInicio(q)); }
     for (const [cls, t] of avisosNoite(dia, data)) r(cls, t);
     const h11 = j.lim.a11 / 60, h9 = j.lim.a9 / 60;
     if (j.estado === 'reduzido' && ['', 'd11'].includes(dia.repouso)) r('ambar', `Passou das ${h11} h. O repouso desta noite conta como reduzido, mesmo que você durma 11 h, a não ser que tenha feito o 3 + 9.`);

@@ -284,8 +284,23 @@ function horasCertas(d) {
   if (jornada(r).fim !== Math.max(meu, outro)) r.inicio = c.inicio;
   return r;
 }
-/** Escreveu que começou mais de 3 h antes do que o cartão mostra: ou trabalhou sem o cartão, ou é engano. Só ele sabe. */
-export const inicioDuvidoso = d => { const a = lerHora(d.inicio), b = lerHora(prova(d).inicio); return a != null && b != null && b - a > 180; };
+/** Escreveu que começou mais de 3 h antes do que o cartão mostra: ou trabalhou sem o cartão, ou é engano. Só ele sabe. null = não há dúvida. */
+export const duvidaInicio = d => { const cartao = prova(d).inicio, a = lerHora(d.inicio), b = lerHora(cartao); return a != null && b != null && b - a > 180 ? { data: d.data, id: idDe(d), escrito: d.inicio, cartao } : null; };
+/**
+ * A página depois de ele dizer que começou mesmo à hora escrita: o cartão deixa de contar para essa hora. Daí até ao início que o cartão
+ * mostra trabalhou sem ele: conta tudo menos as pausas, por cima do que já estava contado, até confirmar os dois totais.
+ */
+export function comecouMesmo(d) {
+  const r = structuredClone(d), q = duvidaInicio(d);
+  if (!q) return r;
+  for (const k of ['provado', 'doCartao']) if (r[k]) delete r[k].inicio;
+  const de = jornada(d).inicio, ate = jornada({ ...d, inicio: q.cartao }).inicio, mais = (em, total) => ({ em, total: Math.min(DIA, total + ate - de - pausasEntre(d, de, ate)) });
+  const fechada = !d.vivo && lerHora(d.fim) != null; // na que não foi seguida ao vivo, o total está nos campos
+  if (fechada) r.vivo = true;
+  if (fechada && !incompleta(d)) r.acerto = mais(fimNasContas(r), tempoTrabalho(d));
+  else if (d.acerto) r.acerto = mais(d.acerto.em, d.acerto.total);
+  return r;
+}
 /**
  * O fim que veio do cartão deixa de valer se ele escreveu mais trabalho do que o cartão mostra: esse trabalho foi sem o cartão, e pode
  * ter sido depois. Tira da página o fim e o que o cartão disse desse fim. Não conta o que ele já tinha confirmado antes dessa hora,
@@ -691,7 +706,7 @@ function limitesEm(dia, antes, s, agora, cartao) {
  * esperas = quando esperar compensa: a primeira vez e a melhor. Cada uma é a conta refeita àquela hora.
  */
 export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
-  const duvida = [...dias.filter(d => idDe(d) < idDe(dia) && d.data >= somarDias(segundaDe(dia.data), -7)).sort(porId), dia].filter(inicioDuvidoso).at(-1);
+  const duvida = [...dias.filter(d => idDe(d) < idDe(dia) && d.data >= somarDias(segundaDe(dia.data), -7)).sort(porId), dia].map(duvidaInicio).filter(Boolean).at(-1);
   dia = paraContas(dia); antes &&= paraContas(antes); dias = dias.map(semFimDuvidoso);
   const j = jornada(dia);
   if (j.inicio == null || j.fim != null || agora < j.inicio || agora >= j.fimJanela) return null;
@@ -720,7 +735,7 @@ export function aindaPosso(dia, antes, dias, partida, agora, cartao = null) {
     const i = jt?.inicio ?? (tras ? utcDe(tras.data, DIA - 1) : 0), maisTarde = jt && Math.max(i + jt.lim.a9, ultimaPausa(tras, primeiro));
     if (jt && jt.fim == null && (primeiro - maisTarde < 540 || (agora < maisTarde + DIA && (primeiro - maisTarde < 1080 || semFim(tras))))) falta = { data: tras.data, fim: true };
   }
-  if (duvida) falta = { data: duvida.data, id: idDe(duvida), escrito: duvida.inicio, cartao: prova(duvida).inicio };
+  if (duvida) falta = duvida;
   if (!falta?.inicio && !falta?.fim && !duvida && (falta || l[0].ate)) {
     const horas = [...(antes ? [jornada(antes).inicio] : []), ...(cartao?.t ?? []).map(x => x[0])].filter(b => b != null && b < j.inicio).map(b => b + DIA);
     for (const h of [...new Set(horas)].filter(h => h > agora && h < fecho).sort((x, y) => x - y)) {
