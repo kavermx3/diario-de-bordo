@@ -67,8 +67,8 @@ export function dataValida(iso) {
 /** Minutos a somar ao UTC para ter a hora de Portugal: 60 do último domingo de março ao último de outubro. */
 export function desvioLisboa(utc) {
   const ano = new Date(utc * 6e4).getUTCFullYear();
-  const muda = mes => { const u = numDia(`${ano}-${mes}-31`); return (u - (u + 4) % 7) * DIA + 60; };
-  return utc >= muda('03') && utc < muda('10') ? 60 : 0;
+  const muda = mes => { const u = Date.UTC(ano, mes - 1, 31) / 864e5; return (u - (u + 4) % 7) * DIA + 60; };
+  return utc >= muda(3) && utc < muda(10) ? 60 : 0;
 }
 export const lisboa = utc => utc + desvioLisboa(utc);
 /** Hora de Portugal → UTC. Numa noite de outubro, da 01:00 às 02:00, a hora existe duas vezes: devolve as duas. */
@@ -400,7 +400,7 @@ export function noite(dia, seguinte, agora, cartao = null) {
 /** A última jornada depois desta página que já começou (ou que não se sabe quando). Daí em diante, quanto ainda pode trabalhar só se diz na página dela. */
 export function jaComecouOutra(dias, dia, agora) {
   const comecou = d => { const i = jornada(paraContas(d)).inicio; return i == null || i <= agora; };
-  return dias.filter(d => idDe(d) > idDe(dia) && temTrabalho(d) && comecou(d)).sort(porId).at(-1) ?? null;
+  return dias.filter(d => idDe(d) > idDe(dia) && temTrabalho(d)).sort(porId).reverse().find(comecou) ?? null;
 }
 /**
  * As 24 h de uma página do diário, com o que a jornada seguinte já trabalhou até este minuto.
@@ -429,8 +429,9 @@ export const trabalhoEntre = (cartao, de, ate) => cartao.t.reduce((n, [a, b]) =>
 /**
  * O Tachogram também abre períodos de 24 h no meio da jornada, a partir de cada bloco de trabalho.
  * Devolve o mais apertado { resta, ate } para a jornada em curso, ou null se nenhum aperta.
+ * "paginas" = [[início, fim], …] das jornadas que o cartão não mostra, ou a que faltam minutos: não se sabe a que horas foi esse trabalho.
  */
-export function noiteTachogram(cartao, dia, agora) {
+export function noiteTachogram(cartao, dia, agora, paginas = []) {
   const j = jornada(dia);
   if (!cartao || j.inicio == null) return null;
   const feito = tempoTrabalho(dia) ?? 0, noturna = tocaNoite(j.inicio, Math.max(agora, j.inicio) + 1), meia = meiaNoite(agora);
@@ -439,7 +440,7 @@ export function noiteTachogram(cartao, dia, agora) {
     const fecha = b + DIA;
     if (b >= j.inicio || fecha <= agora) continue;
     let resta = LIMITES.noite - trabalhoEntre(cartao, b, j.inicio) - feito;
-    if (!noturna && !cartao.t.some(([x, y]) => x >= b && x < j.inicio && tocaNoite(x, y))) {
+    if (!noturna && !cartao.t.some(([x, y]) => x >= b && x < j.inicio && tocaNoite(x, y)) && !paginas.some(([x, y]) => y > b && tocaNoite(Math.max(x, b), y))) {
       if (meia >= fecha) continue;
       resta = Math.max(resta, meia - agora); // só conta se passar da meia-noite
     }
@@ -483,7 +484,7 @@ function piorCaso(f, total, deNoite, feito, agora) {
 /** Página com trabalho mas sem a hora do início: o mais tarde que pode ter acabado, se a seguinte começou em "seg". */
 function fimMaisTarde(antes, ja, seg) {
   if (ja.fim != null) { const [hoje, amanha] = finsPossiveis(antes); return amanha <= seg ? amanha : Math.min(hoje, seg); }
-  return Math.min(seg - 420, utcDe(somarDias(antes.data, 2), 0));
+  return Math.min(seg, utcDe(somarDias(antes.data, 2), 0));
 }
 /** Sem a hora do início, o fim pode ser do dia da página ou do seguinte: os dois, em UTC (na mudança da hora o dia não tem 24 h). */
 function finsPossiveis(d) { const l = numDia(d.data) * DIA + lerHora(d.fim); return [emUtc(l).at(-1), emUtc(l + DIA).at(-1)]; }
@@ -698,18 +699,19 @@ function limitesEm(dia, tras, s, agora, cartao) {
   l.push({ tipo: 'amplitude', teto: ampla, resta: fecho - agora, fecho });
   const hoje = tempoTrabalho(dia) ?? 0, coberto = r => l.some(x => ['anterior', 'semcartao'].includes(x.tipo) && x.resta <= r.resta && x.ate >= r.ate);
   // "meio" = o que trabalhou entre a jornada "p" e a de hoje; "seg" = quando começou a que veio logo depois de "p"; "blocos" = o cartão e o que ele não mostra
-  let falta = null, meio = 0, seg = j.inicio, deNoite = tocaNoite(j.inicio, Math.max(agora, j.inicio) + 1), blocos = cartao;
+  let falta = null, meio = 0, seg = j.inicio, deNoite = tocaNoite(j.inicio, Math.max(agora, j.inicio) + 1), blocos = cartao; const semCartao = [];
   for (const [i, p] of tras.entries()) {
     const ja = jornada(p), feito = tempoTrabalho(p) ?? 0, sabido = incompleta(p) ? null : tempoTrabalho(p);
     if (ja.fim != null && ja.inicio != null && ja.fim + DIA <= agora) break; // esta e as de antes já não contam
     // sem a hora do início, o cartão só serve se a última jornada que mostra for a da página, com o trabalho todo
     const exato = ja.inicio != null ? noCartao(cartao, ja, feito) : !!cartao && cartao.de <= seg - DIA && cartao.ate >= seg && ultimaNoCartao(cartao, p, seg);
     // sem a hora do fim, conta que não passou das 15 h. Entre duas páginas da mesma jornada a paragem pode ter sido de minutos
-    const f = ja.inicio == null ? fimMaisTarde(p, ja, seg) : ja.fim ?? Math.max(ja.inicio + (sabido ?? 0), Math.min(seg - (i ? 0 : 420), ja.inicio + ja.lim.a9));
+    const f = ja.inicio == null ? fimMaisTarde(p, ja, seg) : ja.fim ?? Math.max(ja.inicio + (sabido ?? 0), Math.min(seg, ja.inicio + ja.lim.a9));
     const de = ja.inicio ?? f - (sabido ?? 0), total = Math.min(sabido ?? Infinity, f - de);
     // o que a página tem a mais do que o cartão: não se sabe quando foi, conta que foi no fim
     const aMais = blocos && !(exato && ja.inicio == null) ? (exato ? feito : total) - trabalhoEntre(cartao, de, f) : 0;
     if (aMais > 0) blocos = { ...blocos, t: [...blocos.t, [f - aMais, f]] };
+    if (!exato || aMais > 0) semCartao.push([ja.inicio ?? meiaNoite(f - 2 * DIA), f]); // sem o início, pode ter apanhado a madrugada
     const a = noite(p, dia, agora, blocos); let semConta = false;
     if (a?.entra && agora < a.fecha) {
       const livre = a.estado === 'livre' && !deNoite;
@@ -728,7 +730,7 @@ function limitesEm(dia, tras, s, agora, cartao) {
     if (pior && !coberto(pior)) l.push({ tipo: 'semcartao', data: p.data, ...pior });
     falta ??= semConta || null; meio += total; seg = Math.min(seg, de);
   }
-  const n = noite(dia, null, agora, cartao), t = noiteTachogram(blocos, dia, agora);
+  const n = noite(dia, null, agora, cartao), t = noiteTachogram(blocos, dia, agora, semCartao);
   if (t && !coberto(t)) l.push({ tipo: 'tachogram', ...t });
   if (n.estado !== 'livre') l.push({ tipo: 'noite', resta: n.resta ?? LIMITES.noite, fecho: n.fecha });
   // até à meia-noite não há limite noturno; se passar dela, valem 10 h no total
