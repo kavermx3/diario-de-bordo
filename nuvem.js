@@ -129,6 +129,9 @@ function agendar(ms) { clearTimeout(relogio); relogio = setTimeout(sincronizar, 
 /** O botão Salvar: sobe já, com o PDF da página. O PDF acompanha as mudanças seguintes. */
 export function salvar(id) { if (ligado() && !(id in est.pdfs)) anotar(e => { if (e.codigo) e.pdfs[id] = -1; }); return sincronizar(); }
 
+/** O PDF desta página mudou sem a página mudar: volta a subir, se já lá estava. */
+export function refazerPdf(id) { if (ligado() && id in est.pdfs) anotar(e => { if (id in e.pdfs) e.pdfs[id] = -1; }); }
+
 // ---------- ligar e trazer ----------
 /** Junta o que está no Drive ao que está aqui: de cada página fica a mexida por último. */
 async function puxar(codigo) {

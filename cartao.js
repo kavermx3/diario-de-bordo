@@ -165,6 +165,8 @@ const PROVA = ['inicio', 'fim', 'conducao', 'martelos'];
 
 /** Até onde o cartão sabe o que se passou numa jornada ainda aberta: o fim do último bloco, ou o começo do que está a correr. */
 const sabidoAte = j => j.aberta ? Math.max(j.ate, j.atos.at(-1).de) : j.ate;
+/** Uma pausa de tempo zero: ele disse que voltou dela, sem saber quando. A partir de "desde", o cartão já não o pode desmentir. */
+const voltouDe = ([a, b], desde) => a === b && a >= desde - 5;
 /**
  * As pausas de uma jornada seguida ao vivo: até onde o cartão sabe, valem as dele; daí em diante, as marcadas no aplicativo.
  * Uma pausa que ficou aberta e que o cartão mostra que já acabou deixa de travar a contagem, mesmo com o fim já posto.
@@ -179,7 +181,7 @@ function pausasCertas(j, d, ate, terminou, tarde) {
   for (const x of j.atos) if (x.a >= TRAB) { if (x.de > antes) l.push([antes, x.de]); antes = Math.max(antes, x.ate ?? x.de); }
   if (sabe > antes) l.push([antes, sabe]);
   // 5 min de folga: o toque no celular e o tacógrafo nunca batem certo. Se o cartão mostra que recomeçou depois do toque, não há folga
-  const depois = marcadas.filter(p => p !== dele).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe).map(([a, b]) => [Math.max(a, sabe), b]);
+  const depois = marcadas.filter(p => p !== dele).filter(([a, b]) => b == null ? a >= (j.aberta ? sabe : sabe - 5) : b > sabe || (!j.aberta && voltouDe([a, b], sabe))).map(([a, b]) => a === b ? [a, b] : [Math.max(a, sabe), b]);
   if (!terminou && !j.aberta && ate > sabe && !depois.some(([a]) => a <= ate)) pausa = [sabe, depois.length || tarde ? ate : null];
   else pausa = velha ?? null;
   return { pausas: [...l, ...(pausa ? [pausa] : []), ...depois], lida: pausa?.[1] ?? null };
@@ -213,8 +215,8 @@ const escritos = (d, j) => ['conducao', 'martelos'].reduce((n, k) => n + ((d[k] 
 function semCartao(d, j, ate) {
   const total = j.conducao + j.martelos, fim = R.jornada(d).fim;
   if (j.aberta || (fim != null && fim <= j.ate + 5)) return false; // ele diz que acabou onde o cartão diz
-  return (d.acerto && Math.max(...partes(d.acerto).map(p => p[0])) > j.ate && d.acerto.total > total) || escritos(d, j) > total + (d.vivo ? 0 : 5) || (d.voltou === j.ate && ate > (d.pausaLida ?? j.ate))
-    || (d.pausas ?? []).some(([, b]) => b != null && b !== d.pausaLida && b > j.ate + 5 && b <= ate && b - j.ate < 420);
+  return (d.acerto && Math.max(...partes(d.acerto).map(p => p[0])) > j.ate && d.acerto.total > total) || escritos(d, j) > total + (d.vivo && !(fim != null && d.acerto?.em >= fim) ? 0 : 5) || (d.voltou === j.ate && ate > (d.pausaLida ?? j.ate))
+    || (d.pausas ?? []).some(p => voltouDe(p, j.ate) && p[0] <= ate) || (d.pausas ?? []).some(([, b]) => b != null && b !== d.pausaLida && b > j.ate + 5 && b <= ate && b - j.ate < 420);
 }
 /**
  * O que ele confirmou a mais do que o cartão mostra nesse mesmo minuto (antes de pôr o cartão, por exemplo). Cada total compara-se
@@ -253,8 +255,9 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     const hora = R.instante(j.de).hora, parou = !j.aberta && (j.repouso != null || lido - j.ate >= 420);
     if (antigo && !parou) continue; // nessa altura a jornada ia a meio: já há dados mais novos
     // a 2.ª página do dia só serve se a 1.ª já for de uma jornada que acabou antes desta: senão seria a mesma jornada, contada duas vezes
-    const p1 = mapa.get(dia), p2 = mapa.get(dia + '_2'), cabe = d => !d?.inicio || Math.abs(R.lerHora(d.inicio) - R.lerHora(hora)) <= 180, fim1 = p1 ? R.jornada(p1).fim : null;
-    const id = !usados.has(dia) && cabe(p1) ? dia : !usados.has(dia + '_2') && cabe(p2) && (usados.has(dia) || p2?.inicio || (fim1 != null && fim1 <= j.de)) ? dia + '_2' : null;
+    const p1 = mapa.get(dia), p2 = mapa.get(dia + '_2'), cabe = d => d?.inicio ? Math.abs(R.lerHora(d.inicio) - R.lerHora(hora)) <= 180 : !d || (R.soDescanso(d) ?? Infinity) >= j.de, fim1 = p1 ? R.jornada(p1).fim : null;
+    // nem a 1.ª serve se nela só há um repouso marcado antes desta jornada, ou se a 2.ª já tem este início
+    const id = !usados.has(dia) && cabe(p1) && (p1?.inicio || !p2?.inicio || !cabe(p2)) ? dia : !usados.has(dia + '_2') && cabe(p2) && (usados.has(dia) || p2?.inicio || (fim1 != null && fim1 <= j.de)) ? dia + '_2' : null;
     if (!id) { r.diferentes++; continue; }
     usados.add(id);
     const velha = mapa.get(id), comInicio = velha && { ...velha, inicio: R.lerHora(velha.inicio) == null ? hora : velha.inicio }, fimDele = velha ? R.jornada(comInicio).fim : null;
@@ -292,12 +295,20 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     for (const k of PROVA) if (v[k] !== '' && !(antigo && provado[k])) provado[k] = v[k];
     const outraProva = semProva || PROVA.some(k => (provado[k] ?? '') !== (d.provado?.[k] ?? ''));
     // a contagem ao vivo acerta-se pelo cartão. Já fechada: o total é o dele até onde ele chega.
-    const aberta = j === ultima && !fechada && !d.fim && !antigo, em = aberta ? sabidoAte(j) : Math.max(j.ate, Math.min(sabe, R.jornada(d).fim ?? j.ate));
-    // vale o cartão, mais o que ele confirmou além dele. Um acerto feito à mão mais tarde fica, se não for menos do que o cartão prova
-    const total = j.conducao + j.martelos + mais, meu = d.acerto;
+    // numa página fechada e escrita à mão, os dois totais são os da jornada até à hora do fim (se essa hora já passou)
+    const cheia = aMao && !velha.vivo && fimDele != null && fimDele <= agora + 5 && ['conducao', 'martelos'].every(k => R.lerDuracao(d[k]) != null);
+    const aberta = j === ultima && !fechada && !d.fim && !antigo, em = cheia ? Math.max(sabidoAte(j), fimDele) : aberta || (j.aberta && !antigo && R.jornada(d).fim < sabidoAte(j)) ? sabidoAte(j) : Math.max(j.ate, Math.min(sabe, R.jornada(d).fim ?? j.ate));
+    // a página já tem o fim, mas o cartão ainda não mostra a jornada acabada: se ele mudar o fim para mais tarde, conta-se daqui até lá
+    const porAcabar = !!velha && !aberta && !fechada && !antigo;
+    // vale o cartão, mais o que ele confirmou ou escreveu além dele. Um acerto feito à mão mais tarde fica, se não for menos do que o cartão prova
+    const depois = velha && !antigo ? R.comODepois(comInicio, sabidoAte(j), t => ateAo(j, t)) : null;
+    const doCard = Math.max(j.conducao + j.martelos + mais, depois ?? 0), escrito = porAcabar && aMao && (cheia || !parcial) ? R.tempoTrabalho(d) ?? 0 : 0, total = escrito > doCard + 5 ? escrito : doCard, meu = d.acerto;
     const fica = antigo || (meu && ((meu.em === em && meu.total === total) || ((meu.em > visto || fora) && meu.em >= em && meu.total >= total)));
-    if ((aberta || velha?.vivo || (velha && !velha.fim) || (parcial && !aMao)) && !fica) { d.acerto = { em, total }; mudou = true; }
-    if ((aberta || (parcial && !aMao && !antigo)) && !d.vivo) { d.vivo = true; mudou = true; } // daí até ao fim conta tudo como trabalho, até ele escrever os dois totais
+    const seguir = aberta || depois != null || (!antigo && (parcial && !cheia ? !aMao : porAcabar)); // com um total por escrever e o fim depois da leitura, não se sabe o que falta
+    // fechou a página à mão, com os totais dele por confirmar: só se supõe que são os da jornada até esse minuto, nesta leitura e nas seguintes
+    const suposto = !aberta && aMao && (!velha?.vivo || !!meu?.suposto);
+    if ((seguir || velha?.vivo || (velha && !velha.fim)) && !fica) { d.acerto = { em, total, ...(suposto ? { suposto: true } : {}) }; mudou = true; }
+    if (seguir && !d.vivo) { d.vivo = true; mudou = true; } // daí até ao fim conta tudo como trabalho, até ele escrever os dois totais
     if (aberta || (velha?.vivo && d.pausas && !antigo)) {
       const { pausas, lida } = pausasCertas(j, d, sabe, !aberta, tarde);
       if (JSON.stringify([pausas, lida]) !== JSON.stringify([d.pausas ?? [], d.pausaLida ?? null])) { d.pausas = pausas; if (lida == null) delete d.pausaLida; else d.pausaLida = lida; mudou = true; }
@@ -321,7 +332,7 @@ export function trazer(leitura, { dias, partida, lido, agora, atual = null }) {
     novaPartida = { data: desde, semana: '00:00', anterior: hm(antes.filter(j => data(j) >= semAntes).reduce((n, j) => n + j.conducao, 0)), dez: 0, reduzidos: Math.min(3, red) };
   }
   const corte = ate - 60 * 1440;
-  const cartao = { de: Math.max(corte, leitura.atos[0].de), ate, t: trabalho.filter(x => x.ate > corte).map(x => [x.de, x.ate]) };
+  const cartao = { de: Math.max(corte, leitura.atos[0].de), ate, t: trabalho.filter(x => x.ate > corte).map(x => [x.de, x.ate]), disponivel: leitura.atos.filter(x => x.a === DISP && x.ate > corte).map(x => [x.de, x.ate]), ultimo: [sabidoAte(ultima), ultima.aberta], jornadas: js.filter(j => j.ate > corte).map(j => [j.de, sabidoAte(j)]) };
   return { ...r, paginas: [...mudadas.values()], partida: novaPartida, cartao: antigo ? null : cartao, antigo, fresco, ultima: ultima.ate };
 }
 

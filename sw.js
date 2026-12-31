@@ -1,5 +1,5 @@
 // Guarda o aplicativo no celular para abrir sem internet. Os lançamentos não passam por aqui.
-const VERSAO = 'diario-9';
+const VERSAO = 'diario-10';
 const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'regras.js', 'dados.js', 'cartao.js', 'zip.js', 'fotos.js', 'nuvem.js', 'pdf.js', 'manifest.webmanifest', 'icones/192.png', 'icones/512.png', 'icones/mascara-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(

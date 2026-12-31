@@ -1,5 +1,5 @@
 // Guarda tudo neste celular (localStorage). O envio para o Drive é à parte, em nuvem.js. Uma chave por página: uma estragada não leva as outras.
-import { dataValida, paginaNova, lerDuracao, idDe, tempoTrabalho, trabalhoAoVivo, tirarFimDoCartao, agoraAbs } from './regras.js';
+import { dataValida, paginaNova, lerDuracao, idDe, tempoTrabalho, trabalhoAoVivo, supostoSemFim, tirarFimDoCartao, usarCartao, usarPaginas, agoraAbs } from './regras.js';
 
 const PRE = 'diario-bordo:';
 const chave = d => PRE + 'dia:' + d;
@@ -31,19 +31,22 @@ export function limparDia(bruto) {
   if (bruto.doCartao && typeof bruto.doCartao === 'object') d.doCartao = Object.fromEntries(Object.entries(bruto.doCartao).filter(([k]) => k !== 'doCartao' && Object.hasOwn(d, k)).map(([k, v]) => [k, k === 'condutores' ? v : texto(v)]));
   // o que o cartão mostra, mesmo quando na página ficou outra coisa escrita à mão
   if (bruto.provado && typeof bruto.provado === 'object') d.provado = Object.fromEntries(['inicio', 'fim', 'conducao', 'martelos'].filter(k => texto(bruto.provado[k])).map(k => [k, texto(bruto.provado[k])]));
-  // contagem ao vivo: só a última pausa pode estar aberta
+  // contagem ao vivo: só a última pausa pode estar aberta. Com as duas horas iguais, voltou e não marcou quando
   if (Array.isArray(bruto.pausas)) {
-    const n = Number.isFinite, l = bruto.pausas.slice(-300).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] > x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
+    const n = Number.isFinite, l = bruto.pausas.slice(-300).filter((x, i, t) => Array.isArray(x) && n(x[0]) && (n(x[1]) ? x[1] >= x[0] : x[1] === null && i === t.length - 1)).map(([a, b]) => [a, b]);
     if (l.length) d.pausas = l;
     // a pausa que foi uma leitura do cartão a fechar, e não ele
     if (l.some(p => p[1] === bruto.pausaLida && p[1] !== null)) d.pausaLida = bruto.pausaLida;
   }
+  if (Number.isFinite(bruto.descanso)) d.descanso = bruto.descanso; // o minuto em que marcou o repouso, numa página sem a hora do início
   if (Number.isFinite(bruto.voltou)) d.voltou = bruto.voltou; // a hora em que o cartão o mostrava a parar, quando ele disse que voltou
   if (Number.isFinite(bruto.acerto?.em) && bruto.acerto.total >= 0 && bruto.acerto.total <= 1440) {
     const { em, total, partes: p } = bruto.acerto;
     d.acerto = { em, total };
     // quando os dois totais foram escritos em minutos diferentes: [[minuto, condução], [minuto, martelos]]
     if (Array.isArray(p) && p.length === 2 && p.every(x => Array.isArray(x) && x[0] >= em && x[0] <= em + 15 && x[1] >= 0) && p[0][1] + p[1][1] === total) d.acerto.partes = p.map(([a, b]) => [a, b]);
+    if (bruto.acerto.suposto === true) d.acerto.suposto = true;
+    if (supostoSemFim(d)) delete d.acerto;
   }
   if (bruto.vivo === true || Number.isFinite(bruto.acerto) || d.pausas) d.vivo = true; // a versão anterior não punha "vivo", e "acerto" era só o minuto
   d.alterado = Number.isFinite(bruto.alterado) ? bruto.alterado : 0;
@@ -78,14 +81,16 @@ const lerChave = k => lerTexto(localStorage.getItem(k));
 const visto = new Map();
 
 export function carregar() {
-  dias = new Map(); visto.clear();
+  dias = new Map(); visto.clear(); usarPaginas(todos);
+  usarCartao(cartaoMem = prepararCartao(lerChave(PRE + 'cartao')));
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
     if (!k.startsWith(PRE + 'dia:')) continue;
     const t = localStorage.getItem(k), d = limparDia(lerTexto(t));
-    if (d) { tirarFimDoCartao(d); dias.set(idDe(d), d); visto.set(idDe(d), t); } // se a tela fechou antes de o tirar
+    if (d) { dias.set(idDe(d), d); visto.set(idDe(d), t); }
   }
-  cartaoMem = prepararCartao(lerChave(PRE + 'cartao'));
+  usarPaginas(todos);
+  for (const d of dias.values()) tirarFimDoCartao(d); // se a tela fechou antes de o tirar. Só com todas lidas: a conta olha para a página seguinte
   cfgMem = limparCfg(lerChave(PRE + 'cfg') ?? CFG);
 }
 export const todos = () => [...dias.values()];
@@ -151,6 +156,7 @@ export function gravar(d, mesmaData = false, base = null) {
   // sempre para a frente, mesmo que o relógio do celular ande para trás: no Drive fica a versão mais nova
   if (!mesmaData || juntou) d.alterado = Math.max(Date.now(), (dias.get(id)?.alterado ?? 0) + 1, (outra?.alterado ?? 0) + 1, (lerChave(chaveFora(id))?.alterado ?? 0) + 1);
   // jornada seguida ao vivo: agora mesmo, ou até esta gravação, que lhe pôs o fim
+  if (supostoSemFim(d)) delete d.acerto; // de vez: pôr outra vez a hora do fim não o traz de volta
   if (!d.vivo && [d, limparDia(lerTexto(guardado))].some(x => x && trabalhoAoVivo(x, agoraAbs()) != null)) d.vivo = true;
   // se não coube, a página não fica com a data de uma gravação que não houve: o que está na tela não se pode perder
   try { escrever(d); } catch (e) { if (era === undefined) delete d.alterado; else d.alterado = era; throw e; }
@@ -161,7 +167,7 @@ function escrever(d) {
   const id = idDe(d), t = JSON.stringify(d);
   localStorage.setItem(chave(id), t);
   localStorage.removeItem(chaveFora(id));
-  dias.set(id, d); visto.set(id, t);
+  dias.set(id, d); visto.set(id, t); usarPaginas(todos);
 }
 /** Põe aqui uma página que veio do Drive ou de uma cópia, tal como veio. */
 export function receber(d) {
@@ -193,24 +199,24 @@ export function conciliar(v) {
 }
 export function apagar(id) {
   const d = dias.get(id);
-  localStorage.removeItem(chave(id)); dias.delete(id); visto.delete(id);
+  tirar(id);
   try { if (d) localStorage.setItem(chaveFora(id), JSON.stringify({ ...d, alterado: Math.max(Date.now(), d.alterado + 1) })); } catch (e) { console.error(e); }
   mudou();
 }
 /** Tira daqui uma página que já foi apagada no Drive. */
-export function tirar(id) { localStorage.removeItem(chave(id)); dias.delete(id); visto.delete(id); }
+export function tirar(id) { localStorage.removeItem(chave(id)); dias.delete(id); visto.delete(id); usarPaginas(todos); }
 
-// Blocos de trabalho do último cartão lido, em minutos UTC: { de, ate, t: [[início, fim], …] }.
+// Blocos de trabalho do último cartão lido, em minutos UTC: { de, ate, t: [[início, fim], …], disponivel: [[início, fim], …], ultimo: [até onde o mostra ativo, se ainda estava], jornadas: [[início, fim], …] }.
 function prepararCartao(c) {
-  const n = Number.isFinite;
+  const n = Number.isFinite, pares = l => l.slice(-20000).filter(x => Array.isArray(x) && n(x[0]) && n(x[1]) && x[1] > x[0]).map(([a, b]) => [a, b]);
   if (!c || !n(c.de) || !n(c.ate) || !Array.isArray(c.t)) return null;
-  return { de: c.de, ate: c.ate, t: c.t.slice(-20000).filter(x => Array.isArray(x) && n(x[0]) && n(x[1]) && x[1] > x[0]).map(([a, b]) => [a, b]) };
+  return { de: c.de, ate: c.ate, t: pares(c.t), ...(Array.isArray(c.disponivel) ? { disponivel: pares(c.disponivel) } : {}), ...(n(c.ultimo?.[0]) ? { ultimo: [c.ultimo[0], c.ultimo[1] === true] } : {}), ...(Array.isArray(c.jornadas) ? { jornadas: c.jornadas.slice(-200).filter(x => Array.isArray(x) && n(x[0]) && n(x[1])).map(([a, b]) => [a, b]) } : {}) };
 }
 export const cartao = () => cartaoMem;
 export function gravarCartao(c) {
   const limpo = prepararCartao(c);
   if (limpo) localStorage.setItem(PRE + 'cartao', JSON.stringify(limpo)); else localStorage.removeItem(PRE + 'cartao');
-  cartaoMem = limpo;
+  usarCartao(cartaoMem = limpo);
   mudou();
 }
 export function gravarCfg(novo) {
