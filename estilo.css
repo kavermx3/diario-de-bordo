@@ -97,6 +97,8 @@ input.txt::placeholder { color: var(--tinta-2); font-weight: 400; opacity: .75; 
 .limites { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 10px; gap: 8px; }
 .limites div { min-width: 0; border-top: 4px solid var(--cor); padding-top: 6px; }
 .limites div:nth-child(1) { --cor: var(--verde); } .limites div:nth-child(2) { --cor: var(--ambar); } .limites div:nth-child(3) { --cor: var(--descanso); }
+.limites.duas { grid-template-columns: 1fr 1fr; } .limites.duas div:nth-child(1) { --cor: var(--verm); } .limites.duas div:nth-child(2) { --cor: var(--verde); } .limites.duas b { font-size: 32px; }
+.voltar b { display: block; font-size: 20px; line-height: 1.25; } .voltar span { display: block; margin-top: 4px; }
 .limites b { display: block; font-size: 24px; line-height: 1.15; }
 .limites span { font-size: 14px; color: var(--tinta-2); display: block; }
 

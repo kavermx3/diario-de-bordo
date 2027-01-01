@@ -160,6 +160,28 @@ export function repousoEmCurso(dias, agora, cartao = null) {
   if (desde == null || (desde > agora && !horaRepetida(desde)) || agora - desde > alvo + DIA) return null;
   return { id: idDe(u), tipo: u.repouso, desde, alvo, feito: Math.max(0, agora - desde), acaba: desde + alvo, falta: desde + alvo - agora, peloCartao: desde - escrito > 5 };
 }
+/**
+ * Com a jornada de "inicio" a "fim" e o repouso a acabar em "acaba", quando pode começar outra sem somar no limite noturno.
+ * Noturna: só quando fecharem as 24 h. De dia: só importa se o repouso acabar entre as 0 e as 5 h.
+ */
+export function voltaSemSomar(inicio, fim, acaba) {
+  const fecha = inicio + DIA, noturna = tocaNoite(inicio, Math.max(fim, inicio + 1)), h = relogioDe(acaba), livre5 = !noturna && h < 300 && acaba < fecha;
+  return { fecha, noturna, livre5, volta: noturna ? Math.max(acaba, fecha) : livre5 ? Math.min(acaba + 300 - h, fecha) : acaba };
+}
+/**
+ * A hora em que pode voltar sem o trabalho novo somar com o desta jornada: o fim do repouso ou o fecho das 24 h, o que for mais tarde.
+ * "r" = repousoEmCurso. "prende" = são as 24 h que mandam, e não o repouso. "livre5" = não é noturna: basta não começar entre as 0 e as 5 h.
+ * "resta" = o que ainda cabe nas 10 h se voltar antes; null = não se sabe. Devolve null se não há limite noturno, ou { semInicio } se falta a hora do início.
+ */
+export function horaDeVoltar(dias, r, agora, cartao = null) {
+  const d = r && dias.find(x => idDe(x) === r.id);
+  if (!d || ehSemanal(r.tipo)) return null; // um repouso semanal passa sempre das 24 h
+  const n = noite(d, null, agora, cartao);
+  if (!n || duvidaInicio(d)) return { semInicio: true };
+  const v = voltaSemSomar(n.inicio, Math.max(r.desde, n.fim ?? r.desde), r.acaba), { antes } = vizinhas(dias, r.id), a = antes && noite(antes, d, agora, cartao);
+  const certa = !r.peloCartao && !(antes && (!a || (a.entra && a.fecha > r.acaba))); // com outras 24 h ainda abertas, a sobra pode ser menor
+  return v.noturna || v.livre5 ? { volta: v.volta, fecha: v.fecha, prende: v.volta > r.acaba, livre5: v.livre5, falta: v.volta - agora, resta: certa && n.trabalho != null ? LIMITES.noite - n.trabalho : null } : null;
+}
 /** O minuto em que começou a pausa em que ele está, ou null. Pode ter sido já o fim da jornada. */
 export const pausaAgora = (d, agora) => { const p = pausaAberta(d); return p != null && p < agora && p >= jornada(horasCertas(d)).inicio ? p : null; };
 /**

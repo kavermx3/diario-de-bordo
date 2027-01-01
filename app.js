@@ -348,13 +348,14 @@ function avisosNoite(dia, data) {
   else if (n.estado === 'talvez') sai.push(['ambar', `Trabalho noturno: com o começo da jornada de ${curta(depois.data)}, pode ter passado das 10 h até ${ate}. Somou até ${f(n.max)}.`]);
   else if (n.propria && n.fim == null) {
     const sobra = R.sobraCerta(p, n.resta);
-    sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho (condução + martelos) até ${ate}.${sobra == null ? '' : sobra > 0 ? ` Ainda pode trabalhar ${f(sobra)}.` : ' Já não pode trabalhar mais.'}`]);
+    sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho (condução + martelos) até ${ate}.${sobra == null ? '' : sobra > 0 ? ` Ainda pode trabalhar ${f(sobra)}.` : ' Já não pode trabalhar mais.'} Depois de parar, não volte antes dessa hora: até lá, tudo soma.`]);
   }
   else if (n.propria && n.estado === 'falta') sai.push(['ambar', `Jornada noturna: no máximo 10 h de trabalho até ${ate}. Lance a condução e os martelos, para eu fazer a conta.`]);
   else if (!n.propria && n.fim == null && R.tocaNoite(n.inicio, n.inicio + R.jornada(dia).lim.a9)) sai.push(n.trabalho >= R.LIMITES.noite
     ? ['ambar', `Você já tem ${f(n.trabalho)} de trabalho. Termine antes da meia-noite: depois dela, o máximo é 10 h.`]
     : ['', 'Se trabalhar depois da meia-noite, esta jornada passa a ser noturna: no máximo 10 h de trabalho (condução + martelos).']);
-  const rc = !n.segue && agora < n.fecha && R.recomeco(n);
+  const r = R.repousoEmCurso(D.todos(), agora, cartao), noQuadro = r?.id === R.idDe(dia) && R.horaDeVoltar(D.todos(), r, agora, cartao)?.volta; // o quadro do repouso já diz quando pode voltar
+  const rc = !noQuadro && !n.segue && agora < n.fecha && R.recomeco(n);
   if (rc && n.estado !== 'passou') {
     const quanto = n.trabalho == null ? 'as horas dela somam com as de hoje, e o máximo é 10 h' : n.resta > 0 ? `só pode trabalhar mais ${f(n.resta)} até ${horaDe(n.fecha, data)}` : `passa das 10 h`;
     sai.push(['ambar', rc.livre5 ? `Próxima jornada: se começar antes das 05:00, ${quanto}. Das 05:00 em diante, esse limite não conta.`
@@ -414,6 +415,13 @@ function acertarInicio({ id, data, escrito, cartao }, doCartao) {
 }
 const botoesInicio = x => [h('button', { type: 'button', class: 'botao cheio largo', onclick: () => acertarInicio(x, true) }, `Comecei às ${x.cartao}, como no cartão`),
   h('button', { type: 'button', class: 'botao largo', onclick: () => acertarInicio(x, false) }, `Comecei mesmo às ${x.escrito}`)];
+/** As duas horas que ele precisa de saber na estrada: quando parar e quando pode voltar, com o dia. */
+function pararEVoltar(inicio, fim) {
+  const v11 = R.voltaSemSomar(inicio, fim, fim + 660), v9 = R.voltaSemSomar(inicio, fim, fim + 540), ja = fim <= R.agoraAbs();
+  const cel = (rot, abs) => { const q = R.instante(abs); return h('div', {}, h('span', {}, rot), h('b', {}, q.hora), h('span', {}, `${R.SEMANA[R.diaSemana(q.data)].split('-')[0]}, ${curta(q.data)}`)); };
+  return h('div', { class: 'pilha' }, h('div', { class: 'limites duas' }, cel(ja ? 'Pare já' : 'Pare até às', fim), cel('Volte a partir das', v11.volta)),
+    h('p', { class: 'dica' }, `${ja ? 'Parando agora' : 'Parando a essa hora'}, são ${R.fmtDuracao(v11.volta - fim)} de descanso. ${v11.noturna && v11.volta > fim + 660 ? 'Precisa de mais do que 11 h porque pegou a madrugada: as 24 h contam desde que começou. ' : ''}${v9.volta < v11.volta ? `Com repouso reduzido de 9 h, a partir das ${horaEDia(v9.volta)}. ` : ''}${ja ? '' : 'Se parar antes, esta hora pode mudar. '}${noCelular(v11.volta) ? `Horas de Portugal: a volta é às ${noCelular(v11.volta).slice(2, 7)} no celular.` : ''}`));
+}
 /** Quanto falta para parar de trabalhar, contado ao vivo. */
 function folhaVivo(dia) {
   const agora = R.agoraAbs(), feito = R.trabalhoAoVivo(dia, agora), f = R.fmtDuracao, p = feito != null && possoAgora(dia);
@@ -428,6 +436,7 @@ function folhaVivo(dia) {
     h('p', { class: 'recado' + (l.resta <= 0 ? ' mal' : l.resta <= 60 ? ' ambar' : '') }, l.resta <= 0
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`
       : `${estado}${pausa != null ? 'Se voltar agora, termine' : 'Termine'} até às ${horaDe(fim, base)}${noCelular(fim)}. Quem manda: ${MOTIVO[l.tipo](l)}.`));
+  if (!p.falta) sai.push(pararEVoltar(j.inicio, Math.max(agora, fim)));
   sai.push(linha('Trabalho contado até agora', f(feito)), linha('Pausas marcadas', f(R.pausasEntre(dia, j.inicio, agora))));
   if (dia.acerto?.em >= j.inicio) sai.push(linha(`Acertado às ${R.instante(dia.acerto.em).hora}: condução + martelos`, f(dia.acerto.total)));
   sai.push(h('p', { class: 'dica' }, 'Não ouço o tacógrafo: conto tudo como trabalho, menos as pausas que você marcar aqui. Disponibilidade conta como pausa. Esqueceu alguma? Escreva mais abaixo a condução e os martelos que o tacógrafo mostra, os dois, e a conta se acerta.'));
@@ -528,6 +537,21 @@ async function marcarRepouso(tipo, idTela) {
   avisar(`${corre ? `${NOME_REPOUSO[tipo]}, contando desde as ${horaEDia(r.desde)}.` : `Fim às ${d.fim}. O repouso só conta quando as horas desta página baterem.`}${o.id === idTela ? '' : ` Ficou na página de ${curta(d.data)}.`}${semVolta(pausa)}`,
     () => { desfazerPagina(o.id, antes && base, depois, base); desenhar(); }, 'Desfazer', o.corre);
 }
+/** Quando pode voltar sem somar com esta jornada: o repouso e as 24 h do trabalho noturno, o que acabar mais tarde. */
+function quadroVoltar(r) {
+  const v = R.horaDeVoltar(D.todos(), r, R.agoraAbs(), D.cartao()), f = R.fmtDuracao;
+  if (!v) return null;
+  if (v.semInicio) return h('p', { class: 'recado ambar' }, 'Falta acertar a hora em que iniciou esta jornada. Sem ela, não sei se as 24 h do trabalho noturno já fecharam.');
+  const quando = horaEDia(v.volta), resta = v.resta == null ? `o trabalho soma com o desta jornada, e o máximo é 10 h` : v.resta > 0 ? `só cabem mais ${f(v.resta)} de trabalho até às ${horaEDia(v.fecha)}` : 'passa das 10 h de trabalho';
+  const jaPode = v.falta <= 0;
+  return h('div', { class: `recado ${jaPode ? '' : 'ambar'} voltar` },
+    h('b', {}, jaPode ? 'Já pode voltar sem somar' : `Volte às ${quando} ou depois`),
+    h('span', {}, jaPode ? (v.livre5 ? 'Já passou das 05:00.' : `As 24 h desta jornada fecharam às ${horaEDia(v.fecha)}.`)
+      : v.livre5 ? `Faltam ${f(v.falta)}. Se começar antes, pega a madrugada, e ${resta}.`
+      : v.prende ? `Faltam ${f(v.falta)}. O repouso ${r.falta <= 0 ? 'acabou' : 'acaba'} às ${horaEDia(r.acaba)}, mas as 24 h desta jornada só fecham às ${horaEDia(v.fecha)}. Se voltar antes, ${resta}.`
+      : `Faltam ${f(v.falta)}. Aqui manda o repouso: as 24 h desta jornada fecham antes, às ${horaEDia(v.fecha)}.`),
+    jaPode || !noCelular(v.volta) ? null : h('span', {}, `Hora de Portugal${noCelular(v.volta)}.`));
+}
 /** Quanto falta de repouso, contado ao vivo. "id" = a página que está na tela. */
 function folhaRepouso(r, id) {
   const f = R.fmtDuracao, feito = r.falta <= 0, linha = (a, b) => h('div', { class: 'contador' }, h('span', {}, a), h('b', {}, b)), i = h('i');
@@ -536,6 +560,7 @@ function folhaRepouso(r, id) {
     h('p', { class: 'numerao' }, f(feito ? r.feito : r.falta)),
     h('div', { class: 'pilha mais' }, h('div', { class: 'saldo' }, h('div', { class: 'barra' }, i)),
       h('p', { class: 'recado' }, feito ? `Completou às ${horaEDia(r.acaba)}${noCelular(r.acaba)}. Continuo contando até você marcar o início da próxima jornada.` : `Acaba às ${horaEDia(r.acaba)}${noCelular(r.acaba)}.`),
+      quadroVoltar(r),
       linha('Começou às', horaEDia(r.desde)), r.peloCartao ? h('p', { class: 'dica' }, 'O cartão mostra trabalho depois da hora do fim: conto o repouso só desde aí.') : null, feito ? null : linha('Já descansou', f(r.feito)),
       r.id === id ? null : h('p', { class: 'dica' }, `É o repouso da jornada de ${curta(R.lerId(r.id).data)}.`),
       r.tipo === 'd39' && !feito ? h('p', { class: 'dica' }, 'O 3 + 9 só vale se você já fez 3 h seguidas de pausa nesta jornada.') : null,
