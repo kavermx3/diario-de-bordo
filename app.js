@@ -354,7 +354,7 @@ function avisosNoite(dia, data) {
   else if (!n.propria && n.fim == null && R.tocaNoite(n.inicio, n.inicio + R.jornada(dia).lim.a9)) sai.push(n.trabalho >= R.LIMITES.noite
     ? ['ambar', `Você já tem ${f(n.trabalho)} de trabalho. Termine antes da meia-noite: depois dela, o máximo é 10 h.`]
     : ['', 'Se trabalhar depois da meia-noite, esta jornada passa a ser noturna: no máximo 10 h de trabalho (condução + martelos).']);
-  const r = R.repousoEmCurso(D.todos(), agora, cartao), noQuadro = r?.id === R.idDe(dia) && R.horaDeVoltar(D.todos(), r, agora, cartao)?.volta; // o quadro do repouso já diz quando pode voltar
+  const r = R.repousoCerto(D.todos(), R.repousoEmCurso(D.todos(), agora, cartao), agora, D.cfg().partida), v = r?.id === R.idDe(dia) && R.horaDeVoltar(D.todos(), r, agora, cartao, D.cfg().partida)?.volta, noQuadro = v && (v >= n.fecha || !R.tocaNoite(v, n.fecha)); // o quadro do repouso já diz quando pode voltar
   const rc = !noQuadro && !n.segue && agora < n.fecha && R.recomeco(n);
   if (rc && n.estado !== 'passou') {
     const quanto = n.trabalho == null ? 'as horas dela somam com as de hoje, e o máximo é 10 h' : n.resta > 0 ? `só pode trabalhar mais ${f(n.resta)} até ${horaDe(n.fecha, data)}` : `passa das 10 h`;
@@ -388,6 +388,7 @@ const MOTIVO = {
   noite: l => l.seCruzar ? 'trabalho noturno, se passar da meia-noite' : 'trabalho noturno desta jornada, 10 h com os martelos',
 };
 const AVISO_POSSO = {
+  tachogram: a => `Pela regra, as 24 h da jornada anterior já fecharam. Mas o Tachogram conta de outro jeito e pode apontar excesso: para ele, ${a.resta ? `só restam ${R.fmtDuracao(a.resta)}` : 'já não resta trabalho'} até às ${horaDe(a.ate, hojeIso())}.`,
   cartao: a => a.ate == null ? `Para eu dizer quanto ganha se esperar, traga o arquivo do cartão com a jornada de ${curta(a.data)}.` : `Pode ter mais tempo, até ${R.fmtDuracao(a.ate)}. Para a conta certa, traga o arquivo do cartão com a jornada de ${curta(a.data)}.`,
   martelos: a => `Os martelos de ${curta(a.data)} estão vazios: contei como se tivesse trabalhado o tempo todo. Se não houve, escreva 0:00.`,
   partida: () => 'Falta o ponto de partida, em Ajustes: o limite da semana pode ser menor.',
@@ -415,12 +416,41 @@ function acertarInicio({ id, data, escrito, cartao }, doCartao) {
 }
 const botoesInicio = x => [h('button', { type: 'button', class: 'botao cheio largo', onclick: () => acertarInicio(x, true) }, `Comecei às ${x.cartao}, como no cartão`),
   h('button', { type: 'button', class: 'botao largo', onclick: () => acertarInicio(x, false) }, `Comecei mesmo às ${x.escrito}`)];
+// ---------- alarme do celular (o aplicativo "Alarme do Diário") ----------
+const ALARME = 'diario-bordo:alarme'; // o que já foi pedido ao aplicativo: { parar, voltar }. Sem a chave, está desligado
+const alarmePedido = () => { try { return JSON.parse(localStorage.getItem(ALARME)); } catch { return null; } };
+const alarmeCerto = () => R.horasDoAlarme(D.todos(), D.cfg().partida, R.agoraAbs(), D.cartao());
+const alarmeMudou = (a, b) => ['parar', 'voltar'].some(k => { const x = a[k] > R.agoraAbs() ? a[k] : 0, y = b[k] > R.agoraAbs() ? b[k] : 0; return b[k] == null || x !== y; });
+/** Abre o aplicativo do alarme por um instante, só com as duas horas. O Chrome só deixa logo a seguir a um toque. */
+function pedirAlarme(a) {
+  // o código é só deste celular: o aplicativo guarda o primeiro que ele aceitar e recusa pedidos de outro lado
+  const codigo = localStorage.getItem(ALARME + '-codigo') ?? [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem(ALARME + '-codigo', codigo);
+  localStorage.setItem(ALARME, JSON.stringify(a));
+  h('a', { href: `intent://armar?parar=${a.parar}&voltar=${a.voltar}&codigo=${codigo}#Intent;scheme=diarioalarme;package=pt.diariodebordo.alarme;end` }).click();
+}
+/** Depois de cada toque: se a hora mudou, pede a nova. Enquanto escreve, espera, para não lhe tirar o teclado. */
+function acertarAlarme() {
+  const antes = alarmePedido(), a = antes && alarmeCerto();
+  if (!a || !alarmeMudou(antes, a) || escrevendo() || document.hidden || document.querySelector('dialog[open]') || navigator.userActivation?.isActive === false) return;
+  pedirAlarme(a); relogio?.();
+}
+/** O que o alarme vai fazer, debaixo das horas de parar e de voltar. */
+function linhaAlarme() {
+  const antes = alarmePedido(); if (!antes) return null;
+  const a = alarmeCerto(), m = a.parar || a.voltar;
+  if (alarmeMudou(antes, a)) return h('button', { type: 'button', class: 'botao largo' }, m ? `Acertar o alarme para as ${horaEDia(m)}` : 'Desarmar o alarme antigo'); // o toque chega a acertarAlarme, como qualquer outro
+  if (m) return h('div', { class: 'pilha' }, h('p', { class: 'dica' }, `Alarme pedido para as ${horaEDia(m)}${noCelular(m)}${a.parar ? `, ${R.ANTES_DE_PARAR} minutos antes de parar` : ''}. Se não apareceu “Alarme armado”, peça outra vez.`),
+    h('button', { type: 'button', class: 'botao largo', onclick: () => pedirAlarme(alarmeCerto()) }, 'Pedir o alarme outra vez'));
+  return h('p', { class: 'dica' }, 'Sem alarme agora. Na pausa, ele volta a ser armado quando você marcar a volta.');
+}
 /** As duas horas que ele precisa de saber na estrada: quando parar e quando pode voltar, com o dia. */
-function pararEVoltar(inicio, fim) {
-  const v11 = R.voltaSemSomar(inicio, fim, fim + 660), v9 = R.voltaSemSomar(inicio, fim, fim + 540), ja = fim <= R.agoraAbs();
+function pararEVoltar(dia, fim) {
+  const { v11, v9 } = R.voltaSeParar(D.todos(), D.cfg().partida, dia, fim) ?? {}, ja = fim <= R.agoraAbs();
   const cel = (rot, abs) => { const q = R.instante(abs); return h('div', {}, h('span', {}, rot), h('b', {}, q.hora), h('span', {}, `${R.SEMANA[R.diaSemana(q.data)].split('-')[0]}, ${curta(q.data)}`)); };
-  return h('div', { class: 'pilha' }, h('div', { class: 'limites duas' }, cel(ja ? 'Pare já' : 'Pare até às', fim), cel('Volte a partir das', v11.volta)),
-    h('p', { class: 'dica' }, `${ja ? 'Parando agora' : 'Parando a essa hora'}, são ${R.fmtDuracao(v11.volta - fim)} de descanso. ${v11.noturna && v11.volta > fim + 660 ? 'Precisa de mais do que 11 h porque pegou a madrugada: as 24 h contam desde que começou. ' : ''}${v9.volta < v11.volta ? `Com repouso reduzido de 9 h, a partir das ${horaEDia(v9.volta)}. ` : ''}${ja ? '' : 'Se parar antes, esta hora pode mudar. '}${noCelular(v11.volta) ? `Horas de Portugal: a volta é às ${noCelular(v11.volta).slice(2, 7)} no celular.` : ''}`));
+  return h('div', { class: 'pilha' }, h('div', { class: 'limites duas' }, cel(ja ? 'Pare já' : 'Pare até às', fim), v11 ? cel('Volte a partir das', v11.volta) : null),
+    !v11 ? h('p', { class: 'dica' }, 'Não sei dizer quando pode voltar: falta acertar a hora em que iniciou a jornada anterior.') :
+    h('p', { class: 'dica' }, `${ja ? 'Parando agora' : 'Parando a essa hora'}, são ${R.fmtDuracao(v11.volta - fim)} de descanso. ${v11.manda?.noturna ? 'Precisa de mais do que 11 h porque pegou a madrugada: as 24 h contam desde que começou. ' : ''}${v9?.volta < v11.volta ? `Com repouso reduzido de 9 h, a partir das ${horaEDia(v9.volta)}. ` : ''}${ja ? '' : 'Se parar antes, esta hora pode mudar. '}${noCelular(v11.volta) ? `Horas de Portugal: a volta é às ${noCelular(v11.volta).slice(2, 7)} no celular.` : ''}`));
 }
 /** Quanto falta para parar de trabalhar, contado ao vivo. */
 function folhaVivo(dia) {
@@ -436,7 +466,8 @@ function folhaVivo(dia) {
     h('p', { class: 'recado' + (l.resta <= 0 ? ' mal' : l.resta <= 60 ? ' ambar' : '') }, l.resta <= 0
       ? `${estado}Não pode trabalhar mais agora. Quem manda: ${MOTIVO[l.tipo](l)}.`
       : `${estado}${pausa != null ? 'Se voltar agora, termine' : 'Termine'} até às ${horaDe(fim, base)}${noCelular(fim)}. Quem manda: ${MOTIVO[l.tipo](l)}.`));
-  if (!p.falta) sai.push(pararEVoltar(j.inicio, Math.max(agora, fim)));
+  if (!p.falta) sai.push(pararEVoltar(dia, Math.max(agora, fim)));
+  sai.push(linhaAlarme() ?? '');
   sai.push(linha('Trabalho contado até agora', f(feito)), linha('Pausas marcadas', f(R.pausasEntre(dia, j.inicio, agora))));
   if (dia.acerto?.em >= j.inicio) sai.push(linha(`Acertado às ${R.instante(dia.acerto.em).hora}: condução + martelos`, f(dia.acerto.total)));
   sai.push(h('p', { class: 'dica' }, 'Não ouço o tacógrafo: conto tudo como trabalho, menos as pausas que você marcar aqui. Disponibilidade conta como pausa. Esqueceu alguma? Escreva mais abaixo a condução e os martelos que o tacógrafo mostra, os dois, e a conta se acerta.'));
@@ -517,6 +548,8 @@ async function marcarAgora(campo, idTela) {
     () => { desfazerPagina(m.id, antes && base, depois, base); if (fechou) desfazerPagina(acabou.id, era, fechou); desenhar(); }, 'Desfazer', !!pausa.voltou);
 }
 // ---------- o repouso a correr ----------
+const repousoJa = () => R.repousoCerto(D.todos(), R.repousoEmCurso(D.todos(), R.agoraAbs(), D.cartao()), R.agoraAbs(), D.cfg().partida);
+const nomeRepouso = r => r.semReduzido ? 'Repouso de 11 h' : NOME_REPOUSO[r.tipo];
 const NOME_REPOUSO = { d11: 'Repouso de 11 h', d39: 'Repouso de 9 h, do 3 + 9', d9: 'Repouso reduzido, de 9 h', s45: 'Repouso semanal de 45 h', s24: 'Repouso semanal reduzido, de 24 h' };
 /** "18:05" hoje, "05:05 de sexta, 01/01" noutro dia. */
 const horaEDia = abs => { const q = R.instante(abs); return q.hora + (q.data === hojeIso() ? '' : ` de ${R.SEMANA[R.diaSemana(q.data)].split('-')[0]}, ${curta(q.data)}`); };
@@ -530,41 +563,44 @@ async function marcarRepouso(tipo, idTela) {
   const antes = D.ler(o.id), base = structuredClone(antes ?? R.paginaNova(o.id, D.todos())), d = R.comRepouso(pausa.voltou ? R.voltouDaPausa(base) : base, tipo, o.corre ? pausa.desde ?? agora : null);
   let depois;
   try { depois = gravarPara(d); } catch (e) { console.error(e); desenhar(); return avisar('ATENÇÃO: o celular não deixou guardar. Anote no papel e faça uma cópia em Ajustes.', null, null, true); }
-  const r = R.repousoEmCurso(D.todos(), agora, D.cartao()), corre = r?.id === o.id;
+  const r = repousoJa(), corre = r?.id === o.id;
   mostrarPagina(o.id);
   if (corre) scrollTo(0, 0); // a contagem fica no alto
   if (!corre && !o.corre) return;
-  avisar(`${corre ? `${NOME_REPOUSO[tipo]}, contando desde as ${horaEDia(r.desde)}.` : `Fim às ${d.fim}. O repouso só conta quando as horas desta página baterem.`}${o.id === idTela ? '' : ` Ficou na página de ${curta(d.data)}.`}${semVolta(pausa)}`,
+  avisar(`${corre ? `${nomeRepouso(r)}, contando desde as ${horaEDia(r.desde)}.` : `Fim às ${d.fim}. O repouso só conta quando as horas desta página baterem.`}${o.id === idTela ? '' : ` Ficou na página de ${curta(d.data)}.`}${semVolta(pausa)}`,
     () => { desfazerPagina(o.id, antes && base, depois, base); desenhar(); }, 'Desfazer', o.corre);
 }
 /** Quando pode voltar sem somar com esta jornada: o repouso e as 24 h do trabalho noturno, o que acabar mais tarde. */
 function quadroVoltar(r) {
-  const v = R.horaDeVoltar(D.todos(), r, R.agoraAbs(), D.cartao()), f = R.fmtDuracao;
+  const v = R.horaDeVoltar(D.todos(), r, R.agoraAbs(), D.cartao(), D.cfg().partida), f = R.fmtDuracao;
   if (!v) return null;
-  if (v.semInicio) return h('p', { class: 'recado ambar' }, 'Falta acertar a hora em que iniciou esta jornada. Sem ela, não sei se as 24 h do trabalho noturno já fecharam.');
-  const quando = horaEDia(v.volta), resta = v.resta == null ? `o trabalho soma com o desta jornada, e o máximo é 10 h` : v.resta > 0 ? `só cabem mais ${f(v.resta)} de trabalho até às ${horaEDia(v.fecha)}` : 'passa das 10 h de trabalho';
-  const jaPode = v.falta <= 0;
+  if (v.semInicio) return h('p', { class: 'recado ambar' }, `Falta acertar a hora em que iniciou ${v.deTras ? 'a jornada anterior' : 'esta jornada'}. Sem ela, não sei se as 24 h do trabalho noturno já fecharam.`);
+  const quando = horaEDia(v.volta), resta = v.resta == null ? 'o trabalho soma com o que já fez, e o máximo é 10 h' : v.resta > 0 ? `só cabem mais ${f(v.resta)} de trabalho até às ${horaEDia(v.fecha)}` : 'passa das 10 h de trabalho';
+  const jaPode = v.falta <= 0, qual = v.outra == null ? 'desta jornada' : `da jornada que começou às ${horaEDia(v.outra)}`;
   return h('div', { class: `recado ${jaPode ? '' : 'ambar'} voltar` },
     h('b', {}, jaPode ? 'Já pode voltar sem somar' : `Volte às ${quando} ou depois`),
-    h('span', {}, jaPode ? (v.livre5 ? 'Já passou das 05:00.' : `As 24 h desta jornada fecharam às ${horaEDia(v.fecha)}.`)
+    h('span', {}, jaPode ? (v.livre5 ? 'Já passou das 05:00.' : v.noturna || v.prende ? `As 24 h ${qual} fecharam às ${horaEDia(v.fecha)}.` : 'O repouso está completo.')
       : v.livre5 ? `Faltam ${f(v.falta)}. Se começar antes, pega a madrugada, e ${resta}.`
-      : v.prende ? `Faltam ${f(v.falta)}. O repouso ${r.falta <= 0 ? 'acabou' : 'acaba'} às ${horaEDia(r.acaba)}, mas as 24 h desta jornada só fecham às ${horaEDia(v.fecha)}. Se voltar antes, ${resta}.`
+      : v.prende ? `Faltam ${f(v.falta)}. O repouso ${v.acaba <= R.agoraAbs() ? 'acabou' : 'acaba'} às ${horaEDia(v.acaba)}, mas as 24 h ${qual} só fecham às ${horaEDia(v.fecha)}. Se voltar antes, ${resta}.`
+      : !v.noturna ? `Faltam ${f(v.falta)}. Aqui manda o repouso.`
       : `Faltam ${f(v.falta)}. Aqui manda o repouso: as 24 h desta jornada fecham antes, às ${horaEDia(v.fecha)}.`),
+    v.semReduzido ? h('span', {}, 'Você já usou os três repousos de 9 h desde o último semanal: este conta com 11 h.') : null,
     jaPode || !noCelular(v.volta) ? null : h('span', {}, `Hora de Portugal${noCelular(v.volta)}.`));
 }
 /** Quanto falta de repouso, contado ao vivo. "id" = a página que está na tela. */
 function folhaRepouso(r, id) {
   const f = R.fmtDuracao, feito = r.falta <= 0, linha = (a, b) => h('div', { class: 'contador' }, h('span', {}, a), h('b', {}, b)), i = h('i');
   i.style.transform = `scaleX(${Math.min(1, r.feito / r.alvo)})`;
-  return [h('p', { class: 'rotulo' }, feito ? `${NOME_REPOUSO[r.tipo]}: completo` : `${NOME_REPOUSO[r.tipo]}: ainda falta`),
+  return [h('p', { class: 'rotulo' }, `${nomeRepouso(r)}: ${feito ? 'completo' : 'ainda falta'}`),
     h('p', { class: 'numerao' }, f(feito ? r.feito : r.falta)),
     h('div', { class: 'pilha mais' }, h('div', { class: 'saldo' }, h('div', { class: 'barra' }, i)),
       h('p', { class: 'recado' }, feito ? `Completou às ${horaEDia(r.acaba)}${noCelular(r.acaba)}. Continuo contando até você marcar o início da próxima jornada.` : `Acaba às ${horaEDia(r.acaba)}${noCelular(r.acaba)}.`),
-      quadroVoltar(r),
+      quadroVoltar(r), linhaAlarme(),
       linha('Começou às', horaEDia(r.desde)), r.peloCartao ? h('p', { class: 'dica' }, 'O cartão mostra trabalho depois da hora do fim: conto o repouso só desde aí.') : null, feito ? null : linha('Já descansou', f(r.feito)),
       r.id === id ? null : h('p', { class: 'dica' }, `É o repouso da jornada de ${curta(R.lerId(r.id).data)}.`),
-      r.tipo === 'd39' && !feito ? h('p', { class: 'dica' }, 'O 3 + 9 só vale se você já fez 3 h seguidas de pausa nesta jornada.') : null,
-      feito ? null : h('p', { class: 'dica' }, 'Conto pelo relógio, sem ouvir o tacógrafo. O celular não toca quando acabar: ponha o despertador.'))];
+      r.tipo === 'd9' && R.haReduzido(D.todos(), D.cfg().partida, D.ler(r.id)) == null ? h('p', { class: 'recado ambar' }, 'Não sei quantos repousos de 9 h você já usou: falta o ponto de partida, em Ajustes. Se já usou três, conte 11 h.') : null,
+      r.tipo === 'd39' && !r.semReduzido ? h('p', { class: 'dica' }, 'O 3 + 9 só vale se você fez 3 h seguidas de pausa nesta jornada. Se não fez, conte 11 h.') : null,
+      feito ? null : h('p', { class: 'dica' }, `Conto pelo relógio, sem ouvir o tacógrafo.${alarmePedido() ? '' : ' O celular não toca quando acabar: ponha o despertador.'}`))];
 }
 
 /** O celular muda de hora ao passar a fronteira; o diário fica sempre na hora de Portugal. */
@@ -734,7 +770,7 @@ function telaDia(id) {
 
   // o repouso a correr: também na página de hoje, enquanto não tiver nada
   const descanso = h('section', { class: 'folha', hidden: true });
-  const repousoAqui = () => { const r = R.repousoEmCurso(D.todos(), R.agoraAbs(), D.cartao()); return r && (r.id === id || (data === hojeIso() && !R.temTrabalho(dia))) ? r : null; };
+  const repousoAqui = () => { const r = repousoJa(); return r && (r.id === id || (data === hojeIso() && !R.temTrabalho(dia))) ? r : null; };
   contas.push(() => { const r = repousoAqui(); descanso.replaceChildren(h('div', { class: 'conta dizer' }, r ? folhaRepouso(r, id) : [])); descanso.hidden = !r; });
 
   // amplitude
@@ -831,7 +867,7 @@ function telaDia(id) {
   const recRep = h('p', { class: 'recado ambar mais', hidden: true }), diz = h('p', { class: 'dica mais' });
   const comecar = h('button', { type: 'button', class: 'botao cheio largo mais', onclick: () => marcarRepouso(dia.repouso, id) }, 'Começar o repouso agora');
   contas.push(() => {
-    const r = R.repousoEmCurso(D.todos(), R.agoraAbs(), D.cartao()), aqui = r?.id === id, o = R.ondeDescansar(id, D.todos(), R.agoraAbs(), D.cartao());
+    const r = repousoJa(), aqui = r?.id === id, o = R.ondeDescansar(id, D.todos(), R.agoraAbs(), D.cartao());
     const hs = R.horasDoSemanal(D.todos(), dia, D.cartao()), j = R.jornadaSeguida(D.todos(), dia);
     // enquanto corre, as horas estão no alto da página. O campo não sai da tela com o dedo nele
     horasSemanal.hidden = !R.ehSemanal(dia.repouso) || (aqui && !dia.semanalHoras && !horasSemanal.contains(document.activeElement));
@@ -1011,6 +1047,12 @@ function telaAjustes() {
       h('div', { class: 'par' }, campoHora('Nesta semana', p.semana, v => mudarP('semana', v), { tipo: 'duracao' }), campoHora('Semana anterior', p.anterior, v => mudarP('anterior', v), { tipo: 'duracao' })),
       escolha('Dias de 10 h já usados nesta semana', [[0, '0'], [1, '1'], [2, '2']], p.dez, v => mudarP('dez', v)),
       escolha('Repousos reduzidos desde o último semanal', [[0, '0'], [1, '1'], [2, '2'], [3, '3']], p.reduzidos, v => mudarP('reduzidos', v)), recP)),
+    folha('Alarme', h('div', { class: 'pilha' },
+      escolha(`Tocar ${R.ANTES_DE_PARAR} minutos antes de parar, e quando puder voltar`, [[false, 'Desligado'], [true, 'Ligado']], !!alarmePedido(), v => {
+        if (v) localStorage.setItem(ALARME, '{}'); // o toque que o ligou chega a acertarAlarme e pede logo a hora
+        else { pedirAlarme({ parar: 0, voltar: 0 }); localStorage.removeItem(ALARME); }
+      }),
+      h('p', { class: 'dica' }, 'Precisa do aplicativo “Alarme do Diário” instalado neste celular. Na primeira vez ele pergunta se pode ligar-se ao Diário: toque em “Ligar”. Depois, a cada toque que muda a hora, abre por um instante e diz “Alarme armado”. Se não disser, não conte com ele: ponha o despertador. O alarme segue as pausas que você marca aqui.'))),
     folha('Aparência e nome', h('div', { class: 'pilha' },
       campoTexto('Seu nome, para sair no PDF', cfg.nome, v => D.gravarCfg({ nome: v })),
       escolha('Tela', [['auto', 'Igual ao celular'], ['claro', 'Clara'], ['escuro', 'Escura']], cfg.tema, v => { D.gravarCfg({ tema: v }); aplicarTema(); }))),
@@ -1071,6 +1113,7 @@ document.addEventListener('visibilitychange', () => {
 // outra janela acabou de gravar
 addEventListener('storage', e => { if (!e.key || (e.key.startsWith('diario-bordo:') && e.key !== 'diario-bordo:nuvem')) reler(); });
 setInterval(() => { if (document.hidden) return; if (porRefazer && !escrevendo()) desenhar(); else relogio?.(); }, 30000);
+for (const t of ['click', 'change']) document.addEventListener(t, () => setTimeout(acertarAlarme, 350));
 desenhar();
 F.abrir().then(ligarFotosAntigas).then(() => { if (F.todas().length) refazerTela(); }).catch(e => console.error('Sem fotos:', e));
 if (diasSemCopia() > 7 && D.todos().length >= 3) avisar('Faz tempo que você não guarda uma cópia.', () => ir('ajustes'), 'Ver');
